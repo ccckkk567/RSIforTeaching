@@ -37,7 +37,16 @@ async def train_student(root, config, dataset, n, resume=False):
            "--save-interval", str(train["save_interval"]), "--save-hf", str(hf),
            "--prompt-data", dataset["path"], "--num-epoch", str(train["epochs"]),
            "--rollout-batch-size", str(batch), "--global-batch-size", str(batch), "--lr", str(train["lr"]),
-           "--seq-length", str(train["sequence_length"]), *map(str, train["extra_args"])]
+           "--seq-length", str(train["sequence_length"])]
+    for field in ("micro_batch_size", "optimizer", "lr_decay_style", "min_lr", "lr_warmup_fraction",
+                  "weight_decay", "adam_beta1", "adam_beta2", "clip_grad", "attention_dropout", "hidden_dropout"):
+        if field in train:
+            cmd.extend(["--" + field.replace("_", "-"), str(train[field])])
+    if train.get("bf16"):
+        cmd.append("--bf16")
+    if "seed" in config:
+        cmd.extend(["--seed", str(config["seed"]), "--rollout-seed", str(config["seed"])])
+    cmd.extend(map(str, train["extra_args"]))
     if resume:
         step = int(tracker.read_text().strip())
         cursor = save / "rollout" / f"global_dataset_state_dict_{step}.pt"

@@ -41,6 +41,11 @@ async def generate(config, messages, tools=()):
     start = time.monotonic()
     raw, finish, usage = None, None, {}
     try:
+        context = config.get("context_length")
+        if context is not None:
+            requested = prompt.length + config["sampling"]["max_tokens"]
+            if requested > context:
+                return Reply(issue=f"Teacher context budget exceeded: {requested} > {context}")
         sample = await client.sample(prompt=prompt, num_samples=1, sampling_params=params)
         seq = sample.sequences[0]
         usage = {"prompt_tokens": prompt.length, "completion_tokens": len(seq.tokens)}

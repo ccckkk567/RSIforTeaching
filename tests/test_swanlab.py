@@ -92,6 +92,11 @@ class SwanLabTest(unittest.TestCase):
                                           step=1)
                 self.assertEqual(run.log.call_count, 3)
             run.finish.assert_called_once_with()
+            metadata = sdk.init.call_args.kwargs["config"]
+            self.assertEqual(metadata["seed"], 42)
+            self.assertEqual(metadata["benchmark_data"]["counts"]["test"], 500)
+            self.assertEqual(metadata["training"]["optimizer"], "adam")
+            self.assertNotIn("excluded_instance_ids", metadata["benchmark_data"]["train_dev"])
             sdk.Settings.Terminal.assert_called_with(proxy_type="none")
             self.assertFalse(any(sdk.Settings.Probe.call_args.kwargs.values()))
             self.assertEqual(read(root / "logs/swanlab.json")["id"], run.id)

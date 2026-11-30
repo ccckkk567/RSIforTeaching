@@ -13,6 +13,7 @@ harbor = ["harbor @ git+https://github.com/harbor-framework/harbor.git@cf4bd0043
 teacher = ["tinker-cookbook @ git+https://github.com/thinking-machines-lab/tinker-cookbook.git@a8e719a50f21290d02e6e53899128ee37d1d2364"]
 tokenizer = ["transformers>=5"]
 tracking = ["swanlab==0.10.6"]
+data = ["datasets>=4.4.1", "huggingface-hub", "swebench==4.1.0"]
 
 [project.scripts]
 rsiforteaching = "rsiforteaching.cli:main"

@@ -119,7 +119,7 @@ async def run_job(root, config, phase, round_no, learning=None):
     job = await Job.create(JobConfig.model_validate({
         "jobs_dir": root / "harbor", "job_name": job_name, "tasks": [{"path": p} for p in remaining],
         "environment": config["benchmark"]["environment"], "n_concurrent_trials": options["concurrency"],
-        "agents": [{"import_path": RSIHarborAgent.import_path(), "kwargs": {
+        "agents": [{"import_path": RSIHarborAgent.import_path(), "override_timeout_sec": options["timeout_sec"], "kwargs": {
             "run_root": str(root), "phase": phase, "output": str(output)}}]}))
 
     async def ended(event):

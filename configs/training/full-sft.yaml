@@ -5,9 +5,27 @@ training:
   python: null
   nodes: null
   gpus_per_node: null
-  sequence_length: 16384
+
+  sequence_length: 65536
   epochs: 1
-  batch: 1
+  batch: 32
+  micro_batch_size: 1
   lr: 0.00001
+  optimizer: adam
+  lr_decay_style: cosine
+  min_lr: 0.000001
+  lr_warmup_fraction: 0.1
+  weight_decay: 0.1
+  adam_beta1: 0.9
+  adam_beta2: 0.98
+  clip_grad: 1.0
+  attention_dropout: 0.0
+  hidden_dropout: 0.0
+  bf16: true
+
   save_interval: 10
-  extra_args: [--micro-batch-size, "1", --tensor-model-parallel-size, "1", --pipeline-model-parallel-size, "1", --bf16]
+  extra_args:
+    - --tensor-model-parallel-size
+    - "1"
+    - --pipeline-model-parallel-size
+    - "1"

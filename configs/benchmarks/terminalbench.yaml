@@ -1,9 +1,42 @@
 benchmark:
   name: terminal-bench
-  version: null
+  version: "2.1"
   prompt: terminalbench.md
   reward_key: reward
   valid_rewards: [0, 1]
   success_value: 1
-  environment: {type: null}
-  splits: {train: null, dev: null, test: null}
+  environment:
+    type: null
+  splits:
+    train: ../splits/v1/terminalbench/train.txt
+    dev: ../splits/v1/terminalbench/dev.txt
+    test: ../splits/v1/terminalbench/test.txt
+  data:
+    protocol: rsi-v1-engineering
+    counts: {train: 256, dev: 64, test: 73}
+    train_dev:
+      repository: https://github.com/ucsb-mlsec/terminal-bench-env.git
+      revision: 03bddac74ada2fa344df0e93b4a3ace2034294d1
+      path: environments_harbor
+      family_topics: [agda, alloy, attention, bayesian, clang, cmake, cuda, cython, dask, directx, feature, gcc, grafana, hadoop, makefile, metal, mongodb, mpi, multiprocessing, mysql, nats, opengl, openmp, optix, pandas, postgres, prometheus, pytorch, rabbitmq, ray, slurm, spark, valgrind, vulkan, xgboost]
+    test:
+      repository: https://github.com/harbor-framework/terminal-bench-2-1.git
+      revision: 12b7565679ce5006230b820666353673a133db93
+      path: tasks
+      excluded_tasks:
+        - break-filter-js-from-html
+        - crack-7z-hash
+        - custom-memory-heap-crash
+        - dna-assembly
+        - dna-insert
+        - extract-elf
+        - feal-differential-cryptanalysis
+        - feal-linear-cryptanalysis
+        - fix-code-vulnerability
+        - git-leak-recovery
+        - model-extraction-relu-logits
+        - password-recovery
+        - protein-assembly
+        - pytorch-model-recovery
+        - vulnerable-secret
+        - winning-avg-corewars

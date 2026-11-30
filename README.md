@@ -12,7 +12,7 @@ cd RSIforTeaching
 # 已有 checkout 时使用 git pull --ff-only origin main
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[harbor,teacher,tokenizer,tracking]'
+python -m pip install -e '.[data,harbor,teacher,tokenizer,tracking]'
 mkdir -p configs/local
 cp configs/hpc.example.yaml configs/local/hpc.yaml
 ```
@@ -25,8 +25,7 @@ cp configs/hpc.example.yaml configs/local/hpc.yaml
 |---|---|
 | `student.model_path` | 当前变体的本地 HF 权重目录，含 tokenizer 和官方 chat template |
 | `inference.python`、`inference.tp` | 安装 SGLang 的解释器与推理张量并行度；按分配调整 `student.api_url` 的本机端口 |
-| `benchmark.version`、`benchmark.environment` | 实际数据版本，Harbor 可用的环境类型及其 kwargs |
-| `benchmark.splits.train/dev/test` | 三份无重叠任务清单的绝对路径，每行一个 Harbor 任务目录，允许相对清单所在目录 |
+| `benchmark.environment` | 当前分配可用的 Harbor 后端类型和 kwargs。V1 版本与清单由实验入口提供 |
 | `training.slime_path/python/nodes/gpus_per_node` | 外部 slime checkout、训练解释器和实际资源数 |
 | `training.extra_args` | 对应分配的 Megatron 并行与精度参数。覆盖列表会替换整个列表 |
 | `name`、`output_root` | 实验名和可持续写入的共享输出目录。新实验使用新名称 |
@@ -35,10 +34,10 @@ cp configs/hpc.example.yaml configs/local/hpc.yaml
 
 HPC 示例使用 SwanLab online 模式。启动前配置 `SWANLAB_API_KEY` 或使用已有登录状态。按轮指标、本地汇总和旧结果导入见[实验设置](docs/experiments.md#按轮汇总与-swanlab)。
 
-已发布为 Harbor 数据集的任务可用下面的命令准备。将已准备的不同任务目录分别列入 train、dev 和 test。各轮默认复用同一份 train 清单。仅选择本实验的普通软件维护和终端任务。
+首次部署使用固定清单准备任务文件，然后运行实验。SWE 的 train/dev/test 为 256/64/500，Terminal 普通工程子集为 256/64/73。数据准备环境需安装 `.[data]`。分组与训练预算见[实验配置](docs/experiments.md)。
 
 ```bash
-bash scripts/setup/prepare-tasks.sh "$HARBOR_DATASET_AT_VERSION" "$TASK_OUTPUT_DIR"
+python scripts/setup/prepare_v1_data.py prepare --benchmark all
 bash scripts/hpc/run.sh configs/experiments/swebench-0.8B.yaml configs/local/hpc.yaml --method ours
 ```
 
@@ -51,7 +50,7 @@ CFG=configs/experiments/swebench-0.8B.yaml
 LOCAL=configs/local/hpc.yaml
 rsiforteaching teach --config "$CFG" --local "$LOCAL" --method ours
 # 默认配置的运行目录，覆盖 name/output_root 时需相应调整
-RUN=runs/first-run/swebench-verified/qwen3.5-0.8B/ours
+RUN=runs/v1/swebench-verified/qwen3.5-0.8B/ours
 rsiforteaching export-sft --run-dir "$RUN" --round 1
 rsiforteaching train --run-dir "$RUN" --round 1
 rsiforteaching run --config "$CFG" --local "$LOCAL" --method ours --resume

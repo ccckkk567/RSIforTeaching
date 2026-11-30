@@ -1,9 +1,64 @@
 benchmark:
   name: swebench-verified
-  version: null
+  version: "Verified"
   prompt: swebench.md
   reward_key: reward
   valid_rewards: [0, 1]
   success_value: 1
-  environment: {type: null}
-  splits: {train: null, dev: null, test: null}
+  environment:
+    type: null
+  splits:
+    train: ../splits/v1/swebench/train.txt
+    dev: ../splits/v1/swebench/dev.txt
+    test: ../splits/v1/swebench/test.txt
+  data:
+    protocol: rsi-v1
+    counts: {train: 256, dev: 64, test: 500}
+    train_dev:
+      dataset: SWE-Gym/SWE-Gym
+      revision: bb94ed9e39bbeb96a7fcbfb533b80f25a7fd59cb
+      split: train
+      adapter_revision: cf4bd0043f4e3a91847edf1b799343caf74cf182
+      excluded_instance_ids:
+        - bokeh__bokeh-13239
+        - conan-io__conan-11803
+        - conan-io__conan-13622
+        - conan-io__conan-13623
+        - conan-io__conan-14185
+        - dask__dask-10723
+        - dask__dask-10800
+        - dask__dask-6683
+        - dask__dask-6871
+        - facebookresearch__hydra-1540
+        - facebookresearch__hydra-609
+        - iterative__dvc-10386
+        - iterative__dvc-1603
+        - iterative__dvc-4190
+        - iterative__dvc-4872
+        - iterative__dvc-6982
+        - iterative__dvc-9533
+        - modin-project__modin-6649
+        - modin-project__modin-7042
+        - modin-project__modin-7089
+        - pandas-dev__pandas-47585
+        - pandas-dev__pandas-47763
+        - pandas-dev__pandas-47851
+        - pandas-dev__pandas-47900
+        - pandas-dev__pandas-50719
+        - pandas-dev__pandas-50964
+        - pandas-dev__pandas-52074
+        - pandas-dev__pandas-52337
+        - pandas-dev__pandas-52364
+        - pandas-dev__pandas-53257
+        - pandas-dev__pandas-53638
+        - pandas-dev__pandas-53809
+        - pandas-dev__pandas-53938
+        - pandas-dev__pandas-55764
+        - pandas-dev__pandas-57060
+        - project-monai__monai-7604
+        - pydantic__pydantic-5362
+        - pydantic__pydantic-8262
+    test:
+      repository: https://github.com/harbor-framework/harbor-datasets.git
+      revision: 86723674f04e4209ac479d0fb75d9d9f44b4377e
+      path: datasets/swebench-verified

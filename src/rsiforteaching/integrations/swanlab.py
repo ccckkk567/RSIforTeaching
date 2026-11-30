@@ -98,6 +98,27 @@ def reporting(root, config):
                 "teacher_model": config["teacher"]["model"],
                 "training": {k: config["training"][k] for k in ("pool", "epochs", "batch", "lr", "sequence_length")},
                 "teaching": {k: config["teaching"][k] for k in ("max_steps", "timeout_sec", "command_timeout_sec", "concurrency")}}
+    if "seed" in config:
+        metadata["seed"] = config["seed"]
+    if "data" in benchmark:
+        data = benchmark["data"]
+        metadata["benchmark_data"] = {k: data[k] for k in ("protocol", "counts") if k in data}
+        for part in ("train_dev", "test"):
+            if part in data:
+                metadata["benchmark_data"][part] = {k: data[part][k] for k in (
+                    "dataset", "repository", "revision", "adapter_revision", "split", "path") if k in data[part]}
+    for group, keys in {
+        "training": ("micro_batch_size", "optimizer", "lr_decay_style", "min_lr", "lr_warmup_fraction",
+                     "weight_decay", "adam_beta1", "adam_beta2", "clip_grad", "attention_dropout", "hidden_dropout", "bf16"),
+        "student_settings": ("context_length", "generation", "preserve_history_cot"),
+        "teacher_settings": ("context_length", "sampling"),
+        "evaluation": ("max_steps", "timeout_sec", "command_timeout_sec", "concurrency"),
+        "learning": ("batch", "reflection_concurrency"),
+    }.items():
+        source = config.get(group.removesuffix("_settings"), {})
+        values = {k: source[k] for k in keys if k in source}
+        if values:
+            metadata.setdefault(group, {}).update(values)
     settings = swanlab.Settings(interactive=False, terminal=swanlab.Settings.Terminal(proxy_type="none"),
                                 probe=swanlab.Settings.Probe(hardware=False, runtime=False, requirements=False,
                                                             conda=False, git=False, swanlab=False, monitor=False))

@@ -37,7 +37,8 @@ class Teacher:
         protocol = self.config["interaction"][data["phase"] + "_prompt"] if purpose == "teaching" else purpose + ".md"
         system = "\n".join((self.prompts / name).read_text(encoding="utf-8") for name in ("base.md", protocol))
         payload = json.dumps({"skills": self.view["skills"], "history": self.view["history"], **data}, ensure_ascii=False)
-        if len(system) + len(payload) > self.config["learning"]["input_chars"]:
+        limit = self.config["learning"].get("input_chars")
+        if limit is not None and len(system) + len(payload) > limit:
             raise ValueError(f"{purpose} input exceeds configured character budget")
         reply = await self.call(purpose, [{"role": "system", "content": system}, {"role": "user", "content": payload}])
         record.update(reply.model_dump())

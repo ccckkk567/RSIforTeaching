@@ -1,25 +1,67 @@
-# Engineering examples. Set deployment values in --local.
-name: first-run
+# RSIforTeaching experiment protocol V1.
+# Machine-specific deployment settings belong in --local.
+name: v1
 method: ours
-rounds: 1
-tracking: {mode: disabled, project: RSIforTeaching, workspace: null}
+seed: 42
+rounds: 3
+
+tracking:
+  mode: disabled
+  project: RSIforTeaching
+  workspace: null
+
 project: ../..
 assets: ../../harnesses
 output_root: ../../runs
+
 student:
   model_path: null
   api_url: http://127.0.0.1:8000/v1
   served_name: rsi-student
-  request_timeout: 180
+  request_timeout: 600
   preserve_history_cot: false
-  context_length: 16384
-  generation: {max_tokens: 2048, temperature: 0.7}
+  context_length: 65536
+  generation:
+    max_tokens: 16384
+    temperature: 0.6
+    top_p: 0.95
+    top_k: 20
+    presence_penalty: 0.0
+
 teacher:
-  model: moonshotai/Kimi-K3.1-Pro
+  model: moonshotai/Kimi-K3.1-Pro:peft:262144
   renderer: null
-  sampling: {max_tokens: 4096, temperature: 0.5, top_p: 0.95}
-teaching: {concurrency: 2, max_steps: 30, timeout_sec: 900, command_timeout_sec: 60}
-interaction: {pre_prompt: teaching.md, post_prompt: teaching.md}
-evaluation: {concurrency: 2, max_steps: 30, timeout_sec: 900, command_timeout_sec: 60}
-learning: {batch: 4, reflection_concurrency: 2, history_chars: 10000, input_chars: 240000, corrections: 1}
-inference: {python: null, tp: null, startup_timeout: 600, extra_args: []}
+  context_length: 262144
+  sampling:
+    max_tokens: 16384
+    temperature: 0.5
+    top_p: 0.95
+
+teaching:
+  concurrency: 4
+  max_steps: 64
+  timeout_sec: 7200
+  command_timeout_sec: 120
+
+interaction:
+  pre_prompt: teaching.md
+  post_prompt: teaching.md
+
+evaluation:
+  concurrency: 4
+  max_steps: 64
+  timeout_sec: 3600
+  command_timeout_sec: 120
+
+learning:
+  batch: 16
+  reflection_concurrency: 2
+  history_chars: 10000
+  input_chars: null
+  corrections: 1
+
+inference:
+  python: null
+  tp: null
+  startup_timeout: 600
+  extra_args: []
