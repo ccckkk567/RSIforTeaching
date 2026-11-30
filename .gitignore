@@ -6,6 +6,7 @@
 /datasets/
 /configs/local/
 /RSIforTeaching_Codex_Implementation_Plan.md
+/AGENTS.md
 .venv/
 __pycache__/
 *.py[cod]

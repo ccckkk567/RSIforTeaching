@@ -1,4 +1,0 @@
-# RSIforTeaching
-Read the root implementation plan first. Work on main. Keep references and run outputs outside version control. Check upstream source before changing adapters.
-Perform all Git operations directly in the project root using its existing .git repository and main branch. Do not create or use a separate bare repository, alternate Git directory or index, external work tree, or Git bundle as a substitute for committing and pushing from the project root. If Git metadata cannot be written or a push is blocked, report the specific blocker and preserve the working changes in the root repository.
-Keep one accepted-response execution loop. Teacher decisions and rejected proposals are private. Both learning triggers share the same memory and evolution procedure. Local validation is CPU-only. Run model services and benchmark experiments on the user's HPC.
