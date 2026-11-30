@@ -1,4 +1,8 @@
 # Copy to configs/local/hpc.yaml. Replace the nulls with actual values.
+tracking:
+  mode: online
+  project: RSIforTeaching
+  workspace: null  # Personal workspace, or an organization username
 benchmark:
   version: null
   environment: {type: null}  # Harbor backend supported by this allocation

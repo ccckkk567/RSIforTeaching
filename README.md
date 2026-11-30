@@ -12,7 +12,7 @@ cd RSIforTeaching
 # 已有 checkout 时使用 git pull --ff-only origin main
 python3.12 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[harbor,teacher,tokenizer]'
+python -m pip install -e '.[harbor,teacher,tokenizer,tracking]'
 mkdir -p configs/local
 cp configs/hpc.example.yaml configs/local/hpc.yaml
 ```
@@ -31,7 +31,9 @@ cp configs/hpc.example.yaml configs/local/hpc.yaml
 | `training.extra_args` | 对应分配的 Megatron 并行与精度参数。覆盖列表会替换整个列表 |
 | `name`、`output_root` | 实验名和可持续写入的共享输出目录。新实验使用新名称 |
 
-将 Teacher 凭据通过集群密钥机制导出为 `TINKER_API_KEY`。Base 只需安装 `.[harbor,tokenizer]`，独立评估也可使用该安装组合。两者都需要实际 Student 推理环境。HPC 的 Python 依赖和集群容器后端须由该分配实际支持。
+将 Teacher 凭据通过集群密钥机制导出为 `TINKER_API_KEY`。Base 启用上报时可安装 `.[harbor,tokenizer,tracking]`，仅独立评估可安装 `.[harbor,tokenizer]`。两者都需要实际 Student 推理环境。HPC 的 Python 依赖和集群容器后端须由该分配实际支持。
+
+HPC 示例使用 SwanLab online 模式。启动前配置 `SWANLAB_API_KEY` 或使用已有登录状态。按轮指标、本地汇总和旧结果导入见[实验设置](docs/experiments.md#按轮汇总与-swanlab)。
 
 已发布为 Harbor 数据集的任务可用下面的命令准备。将已准备的不同任务目录分别列入 train、dev 和 test。各轮默认复用同一份 train 清单。仅选择本实验的普通软件维护和终端任务。
 

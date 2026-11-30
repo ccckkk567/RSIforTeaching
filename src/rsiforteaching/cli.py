@@ -1,6 +1,8 @@
 import argparse
 import asyncio
 import json
+import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 from uuid import uuid4
 
@@ -9,13 +11,24 @@ import yaml
 from rsiforteaching.config import load_config, run_dir
 from rsiforteaching.evaluation.metrics import summarize
 from rsiforteaching.integrations.service import StudentService
+from rsiforteaching.integrations.swanlab import reporting
 from rsiforteaching.state import read
 from rsiforteaching.workflows.experiment import evaluate_student, initialize, open_run, run_experiment
 
 
 async def dispatch(args):
     if args.command == "summarize":
-        return [summarize(Path(p).resolve()) for p in args.run_dir]
+        summaries = []
+        for directory in args.run_dir:
+            root = Path(directory).resolve()
+            summary = summarize(root)
+            if args.swanlab:
+                config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+                config["tracking"] = {**config.get("tracking", {}), "mode": "online"}
+                with redirect_stdout(sys.stderr), reporting(root, config) as reporter:
+                    reporter.publish(summary)
+            summaries.append(summary)
+        return summaries
     if args.command in ("train", "export-sft"):
         root = Path(args.run_dir).resolve()
         config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
@@ -63,7 +76,9 @@ def main():
         sub.add_argument("--round", type=int, required=True)
         if name == "train":
             sub.add_argument("--resume-training", action="store_true")
-    subs.add_parser("summarize").add_argument("--run-dir", nargs="+", required=True)
+    sub = subs.add_parser("summarize")
+    sub.add_argument("--run-dir", nargs="+", required=True)
+    sub.add_argument("--swanlab", action="store_true", help="Publish completed results online")
     args = parser.parse_args()
     print(json.dumps(asyncio.run(dispatch(args)), ensure_ascii=False, indent=2))
 

@@ -2,6 +2,7 @@
 name: first-run
 method: ours
 rounds: 1
+tracking: {mode: disabled, project: RSIforTeaching, workspace: null}
 project: ../..
 assets: ../../harnesses
 output_root: ../../runs

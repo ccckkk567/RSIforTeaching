@@ -5,9 +5,10 @@ import yaml
 
 from rsiforteaching.config import required, run_dir
 from rsiforteaching.data.dataset import export_sft_dataset
-from rsiforteaching.evaluation.metrics import evaluation
+from rsiforteaching.evaluation.metrics import evaluation, summarize
 from rsiforteaching.integrations.service import StudentService
 from rsiforteaching.integrations.slime import train_student
+from rsiforteaching.integrations.swanlab import reporting
 from rsiforteaching.state import read, update, write
 from rsiforteaching.teacher.skills import snapshot
 from rsiforteaching.workflows.learning import TeacherLearning
@@ -34,6 +35,9 @@ def open_run(config, resume):
         if not resume:
             raise ValueError(f"Run already exists: {root}. Use --resume or choose another experiment name.")
         saved = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+        if "tracking" not in saved and "tracking" in config:
+            # Runs created before tracking used the disabled defaults.
+            saved["tracking"] = {"mode": "disabled", "project": "RSIforTeaching", "workspace": None}
         if saved != config:
             raise ValueError("Resume with the saved experiment configuration")
     else:
@@ -74,6 +78,13 @@ def advance_round(root, config, n):
 
 
 async def run_experiment(root, config, stop_after=None, resume_training=False):
+    with reporting(root, config) as reporter:
+        if reporter:
+            reporter.publish(summarize(root))
+        return await _run_stages(root, config, stop_after, resume_training, reporter)
+
+
+async def _run_stages(root, config, stop_after, resume_training, reporter):
     service = StudentService(root, config)
     try:
         while True:
@@ -85,10 +96,12 @@ async def run_experiment(root, config, stop_after=None, resume_training=False):
             checkpoint_path = root / "checkpoints" / f"round_{n:03}" / "checkpoint.json"
             if stage in ("baseline", "teaching", "dev", "test"):
                 await service.activate(current)
+            publish_ready = False
             if stage == "baseline":
                 await evaluate_student(root, config, "dev", 0, current)
                 update(root, previous_dev=0)
                 advance_round(root, config, 0)
+                publish_ready = True
             elif stage == "teaching":
                 await run_teaching(root, config, n)
                 update(root, stage="export")
@@ -98,6 +111,7 @@ async def run_experiment(root, config, stop_after=None, resume_training=False):
                     update(root, stage="train")
                 else:
                     advance_round(root, config, n)
+                    publish_ready = True
             elif stage == "train":
                 await service.stop()
                 await train_student(root, config, read(dataset_path), n, resume_training)
@@ -114,6 +128,7 @@ async def run_experiment(root, config, stop_after=None, resume_training=False):
                 else:
                     update(root, previous_dev=n)
                     advance_round(root, config, n)
+                    publish_ready = True
             elif stage == "feedback":
                 def dev(i):
                     return read(root / "evaluations/dev" / f"dev-round-{i:03}" / "metrics.json")
@@ -125,11 +140,15 @@ async def run_experiment(root, config, stop_after=None, resume_training=False):
                 await TeacherLearning(root, config).learn_from_student(feedback)
                 update(root, previous_dev=n)
                 advance_round(root, config, n)
+                publish_ready = True
             elif stage == "test":
                 await evaluate_student(root, config, "test", n, current)
                 update(root, stage="done")
+                publish_ready = True
             else:
                 raise ValueError(f"Unknown run stage {stage}")
+            if reporter and publish_ready:
+                reporter.publish(summarize(root))
             if stop_after == stage:
                 break
     finally:

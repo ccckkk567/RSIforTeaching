@@ -12,6 +12,7 @@ dependencies = ["PyYAML>=6", "httpx>=0.27", "pydantic>=2.7"]
 harbor = ["harbor @ git+https://github.com/harbor-framework/harbor.git@cf4bd0043f4e3a91847edf1b799343caf74cf182"]
 teacher = ["tinker-cookbook @ git+https://github.com/thinking-machines-lab/tinker-cookbook.git@a8e719a50f21290d02e6e53899128ee37d1d2364"]
 tokenizer = ["transformers>=5"]
+tracking = ["swanlab==0.10.6"]
 
 [project.scripts]
 rsiforteaching = "rsiforteaching.cli:main"

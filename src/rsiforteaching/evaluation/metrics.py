@@ -35,31 +35,153 @@ def evaluation(reports, checkpoint):
                       for r in reports]}
 
 
+SOURCES = ("student", "teacher_act", "revise")
+
+
+def _round(n):
+    return {
+        "round": n, "student_performance": {"dev": None, "test": None},
+        "teaching": dict(total=0, passed=0, failed=0, invalid=0, demonstrations=0),
+        "behavior": {"counts": dict.fromkeys(SOURCES, 0), "expert_responses": 0},
+        "teacher_evolution": dict(experiences=0, evolutions=0, adopted=0, no_op=0, failed=0,
+                                  versions_used=Counter()),
+        "data": None, "training": None, "usage": {},
+    }
+
+
+def _count(ledger, kind, reply):
+    if not reply or "usage" not in reply:
+        return
+    usage = reply["usage"]
+    stats = ledger.setdefault(kind, {"calls": 0})
+    stats["calls"] += 1
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens", "seconds"):
+        if usage.get(key) is not None:
+            stats[key] = stats.get(key, 0) + usage[key]
+    if any(usage.get(k) is None for k in ("prompt_tokens", "completion_tokens")):
+        stats["missing_token_usage_calls"] = stats.get("missing_token_usage_calls", 0) + 1
+
+
 def summarize(root):
     state = read(root / "state.json")
-    actions, usages = Counter(), {}
-    def count(kind, usage):
-        stats = usages.setdefault(kind, {"calls": 0})
-        stats["calls"] += 1
-        for key in ("prompt_tokens", "completion_tokens", "total_tokens", "seconds"):
-            if usage.get(key) is not None:
-                stats[key] = stats.get(key, 0) + usage[key]
-    for parent in (root / "rollouts", root / "evaluations"):
-        for path in parent.rglob("teaching_log.jsonl"):
-            for item in rows(path):
-                if item["proposal"]:
-                    count("student", item["proposal"]["usage"])
-        if parent.name == "rollouts":
-            for path in parent.glob("*/trajectory.jsonl"):
-                actions.update(r["source"] for r in rows(path) if r["event"] == "decision" and r["accepted"])
+    rounds, usages, actions = {}, {}, Counter()
+
+    def bucket(n):
+        if n not in rounds:
+            rounds[n] = _round(n)
+        return rounds[n]
+
+    def count_log(directory, entry, phase):
+        for item in rows(directory / "teaching_log.jsonl"):
+            proposal = item.get("proposal")
+            _count(usages, "student", proposal)
+            if entry is not None:
+                ledger = entry["usage"]
+                _count(ledger, "student." + phase, proposal)
+                if phase == "teaching":
+                    for key in ("pre", "post"):
+                        _count(ledger, "teacher.teaching", item.get(key))
+                    _count(ledger, "teacher.expert", item.get("expert"))
+
+    for directory in (root / "rollouts").glob("*/"):
+        result_path = directory / "result.json"
+        result = read(result_path) if result_path.exists() else {}
+        entry = None
+        if result.get("phase") == "teaching":
+            entry = bucket(result["round"])
+            teaching = entry["teaching"]
+            teaching["total"] += 1
+            status = result["status"]
+            teaching[status if status in ("passed", "failed") else "invalid"] += 1
+            version = result.get("teacher_version")
+            if version is not None and version != "":
+                entry["teacher_evolution"]["versions_used"][str(version)] += 1
+        count_log(directory, entry, "teaching")
+        for event in rows(directory / "trajectory.jsonl"):
+            if event["event"] != "decision":
+                continue
+            source = event["source"]
+            if event["accepted"]:
+                actions[source] += 1
+            if entry is not None and event["accepted"] is not None and not event.get("issue"):
+                if source == "expert":
+                    entry["behavior"]["expert_responses"] += 1
+                elif source in SOURCES:
+                    entry["behavior"]["counts"][source] += 1
+
+    evaluations = []
+    for batch in sorted((root / "evaluations").glob("*/*/")):
+        path = batch / "metrics.json"
+        report = read(path) if path.exists() else None
+        if report is not None:
+            split = report["split"]
+            brief = {k: v for k, v in report.items() if k != "tasks"}
+            evaluations.append(brief)
+            statuses = report["statuses"]
+            invalid = report["total"] - statuses.get("passed", 0) - statuses.get("failed", 0)
+            bucket(report["round"])["student_performance"][split] = {
+                **brief, "invalid": invalid, "metrics_path": str(path)}
+        for log in batch.glob("rollouts/*/teaching_log.jsonl"):
+            trial = report
+            result_path = log.parent / "result.json"
+            if trial is None and result_path.exists():
+                trial = read(result_path)
+            entry = bucket(trial["round"]) if trial is not None else None
+            count_log(log.parent, entry, batch.parent.name)
+
     for call in rows(root / "logs/teacher_calls.jsonl"):
-        count("teacher." + call["purpose"], call["usage"])
-    reports = [read(p) for p in sorted((root / "evaluations").glob("*/*/metrics.json"))]
+        _count(usages, "teacher." + call["purpose"], call)
+    demo_ids = {}
+    teaching_successes = 0
+    for demo in rows(root / "demonstrations/index.jsonl"):
+        teaching_successes += 1
+        demo_ids.setdefault(demo["round"], set()).add(demo["id"])
+    for n, ids in demo_ids.items():
+        bucket(n)["teaching"]["demonstrations"] = len(ids)
+
+    for experience in rows(root / "memory/experiences.jsonl"):
+        bucket(experience["round"])["teacher_evolution"]["experiences"] += 1
+    for pattern in ("rollouts/*/reflection.json", "evaluations/dev/learning_*.json"):
+        for path in root.glob(pattern):
+            reflection = read(path)
+            _count(bucket(reflection["round"])["usage"], "teacher.reflection", reflection["call"])
+    evolutions = []
+    for path in sorted(root.glob("evolution/evolution_*.json")):
+        record = read(path)
+        entry = bucket(record["round"])
+        status = record["status"]
+        evolutions.append(status)
+        entry["teacher_evolution"]["evolutions"] += 1
+        entry["teacher_evolution"][status] += 1
+        for attempt in record["attempts"]:
+            _count(entry["usage"], "teacher.evolution", attempt)
+
+    samples, training = {}, []
+    for path in sorted(root.glob("datasets/*/dataset.json")):
+        data = read(path)
+        samples[path.parent.name] = data["samples"]
+        bucket(data["round"])["data"] = {
+            "samples": data["samples"], "pool": data["pool"], "path": data["path"],
+            "trajectories": len({s["rollout"] for s in data["sources"]}), "supervised_target_tokens": None}
+    for path in sorted(root.glob("checkpoints/*/checkpoint.json")):
+        checkpoint = read(path)
+        brief = {k: checkpoint[k] for k in ("round", "seconds", "source_student_checkpoint", "inference_model_path")}
+        training.append(brief)
+        bucket(checkpoint["round"])["training"] = {**brief, "iteration": checkpoint["iteration"]}
+
+    for n, entry in rounds.items():
+        teaching = entry["teaching"]
+        teaching["success_rate"] = teaching["passed"] / teaching["total"] if teaching["total"] else None
+        counts = entry["behavior"]["counts"]
+        total = sum(counts.values())
+        entry["behavior"]["fractions"] = {key: count / total if total else None for key, count in counts.items()}
+        if n == 0:
+            entry["complete"] = entry["student_performance"]["dev"] is not None
+        else:
+            entry["complete"] = n < state["round"] or (n == state["round"] and state["stage"] in ("test", "done"))
+
     return {"run": str(root), "method": state["method"], "stage": state["stage"], "version": state["version"],
-            "teaching_successes": sum(1 for _ in rows(root / "demonstrations/index.jsonl")),
-            "actions": dict(actions), "usage": usages, "rollout_reflections": state["reflections"],
-            "evolutions": [read(p)["status"] for p in sorted((root / "evolution").glob("evolution_*.json"))],
-            "sft_samples": {p.parent.name: read(p)["samples"] for p in sorted(root.glob("datasets/*/dataset.json"))},
-            "training": [{k: read(p)[k] for k in ("round", "seconds", "source_student_checkpoint", "inference_model_path")}
-                         for p in sorted(root.glob("checkpoints/*/checkpoint.json"))],
-            "evaluations": [{k: v for k, v in r.items() if k != "tasks"} for r in reports]}
+            "teaching_successes": teaching_successes, "actions": dict(actions), "usage": usages,
+            "rollout_reflections": state["reflections"], "evolutions": evolutions,
+            "sft_samples": samples, "training": training, "evaluations": evaluations,
+            "rounds": [rounds[n] for n in sorted(rounds)]}
