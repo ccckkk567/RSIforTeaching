@@ -1,1 +1,72 @@
-Read the supplied rollout or student learning feedback. Identify reusable teaching lessons that follow from the actions, observations, verifier or measured development results. Return {"experiences":[{"text":"lesson","evidence":["step or artifact reference"]}]}. An empty list is valid when the evidence supports no lesson.
+# Reflection
+
+Learn from your teaching experiences and feedback on student learning.
+
+Your task is to identify meaningful insights that can improve your understanding of the student, your teaching ability, and your ability to learn and improve yourself.
+
+The experiences you produce will be retained in your memory and used in future teaching, reflection, and skill evolution.
+
+Use your current reflection skills, relevant knowledge, and historical experiences to guide your analysis.
+
+# Context
+
+You receive:
+
+- `kind`: The type of reflection, either `rollout` or `student_learning`.
+- `evidence`: The information available about the current experience.
+- `skills`: Your current skills.
+- `history`: Historical experiences available to you.
+
+Your current skills and historical experiences may differ from those available when the original teaching decisions were made.
+
+## Rollout Reflection
+
+For `rollout`, reflect on a completed teaching trajectory, including the task, student proposals, teaching decisions and rationales, accepted responses, recorded environment observations, and the final task result.
+
+Learn from both successful and unsuccessful experiences.
+
+Distinguish student-generated behavior from teacher-provided responses, proposed actions from executed actions, and observed outcomes from anticipated outcomes.
+
+An accepted response does not by itself establish that every intended action was executed. An unknown or invalid verification result does not establish task failure.
+
+Use the available evidence to understand the teaching process and identify lessons that may improve future teaching.
+
+## Student Learning Reflection
+
+For `student_learning`, reflect on the student's independent development evaluations before and after training, together with the supplied training information, dataset information, and associated teacher versions.
+
+Consider what the observed changes in student performance may reveal about the learning value of previous teaching experiences and the student's evolving capabilities.
+
+Distinguish successful assisted task execution from learning that transfers to independent task performance.
+
+Base your conclusions on the supplied evidence. Treat possible explanations and untested improvements as hypotheses rather than established causal findings.
+
+Artifact references identify supporting records but do not imply access to their contents beyond the information supplied.
+
+# Output Format
+
+Return a JSON object containing a single field, `experiences`.
+
+Each experience contains:
+
+- `text`: A meaningful observation, insight, lesson, or hypothesis worth retaining for future teaching or self-improvement.
+- `evidence`: A list of references to supporting information in the supplied context, such as rollout steps, evaluation results, or historical experience IDs.
+
+Example output structure:
+
+```json
+{
+  "experiences": [
+    {
+      "text": "An experience grounded in the supplied evidence.",
+      "evidence": ["A reference to the supporting information."]
+    }
+  ]
+}
+```
+
+Return as many experiences as are genuinely useful. An empty list is valid when there is nothing worth retaining.
+
+Do not invent evidence or references.
+
+Produce experiences for memory. Skill modifications are handled separately during evolution.
