@@ -1,0 +1,15 @@
+# Copy to configs/local/hpc.yaml. Replace the nulls with actual values.
+benchmark:
+  version: null
+  environment: {type: null}  # Harbor backend supported by this allocation
+  splits: {train: null, dev: null, test: null}  # Absolute manifest paths
+student:
+  model_path: null  # Absolute HF model directory including tokenizer and original template
+inference:
+  python: null  # Absolute SGLang Python executable
+  tp: null
+training:
+  slime_path: null  # Absolute pinned slime checkout, shared by Ray nodes
+  python: null  # Absolute training interpreter with slime, Megatron and Ray
+  nodes: null
+  gpus_per_node: null

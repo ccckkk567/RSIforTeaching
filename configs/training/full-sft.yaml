@@ -1,0 +1,13 @@
+training:
+  pool: round
+  index: null
+  slime_path: null
+  python: null
+  nodes: null
+  gpus_per_node: null
+  sequence_length: 16384
+  epochs: 1
+  batch: 1
+  lr: 0.00001
+  save_interval: 10
+  extra_args: [--micro-batch-size, "1", --tensor-model-parallel-size, "1", --pipeline-model-parallel-size, "1", --bf16]

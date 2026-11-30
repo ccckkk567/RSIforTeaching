@@ -1,0 +1,66 @@
+# RSIforTeaching
+
+面向 SWE-bench Verified 和 Terminal-Bench 的教学与全参数 SFT 实验。Teacher 使用固定的 Kimi K3.1-Pro，通过反思经验和修改 Skills 学习。Student 使用 Qwen3.5-0.8B 或 4B，通过成功教学轨迹更新权重。Harbor 提供任务环境和 verifier。
+
+## 在 HPC 首次运行
+
+在分配到的资源中运行工作流。工作流、训练和 SGLang 可以使用不同的 Python。模型、任务、slime 和 run 输出在参与进程间使用一致的绝对路径。
+
+```bash
+git clone --branch main https://github.com/ccckkk567/RSIforTeaching.git
+cd RSIforTeaching
+# 已有 checkout 时使用 git pull --ff-only origin main
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[harbor,teacher,tokenizer]'
+mkdir -p configs/local
+cp configs/hpc.example.yaml configs/local/hpc.yaml
+```
+
+在推理环境安装与 CUDA 匹配的 SGLang。在训练环境按记录的 slime 版本安装其 Megatron、Ray、模型插件和训练依赖，使用集群自己的资源分配与 Ray 启动方式。多节点训练需要已加入同一 Ray 集群的节点，共享数据和 checkpoint。设置训练环境所需的 `RAY_ADDRESS`、`PYTHONPATH` 等；启动工作流前载入集群环境。版本与阅读位置见 [上游记录](docs/references.md)。
+
+填写 `configs/local/hpc.yaml`：
+
+| 配置 | 填写内容 |
+|---|---|
+| `student.model_path` | 当前变体的本地 HF 权重目录，含 tokenizer 和官方 chat template |
+| `inference.python`、`inference.tp` | 安装 SGLang 的解释器与推理张量并行度；按分配调整 `student.api_url` 的本机端口 |
+| `benchmark.version`、`benchmark.environment` | 实际数据版本，Harbor 可用的环境类型及其 kwargs |
+| `benchmark.splits.train/dev/test` | 三份无重叠任务清单的绝对路径，每行一个 Harbor 任务目录，允许相对清单所在目录 |
+| `training.slime_path/python/nodes/gpus_per_node` | 外部 slime checkout、训练解释器和实际资源数 |
+| `training.extra_args` | 对应分配的 Megatron 并行与精度参数。覆盖列表会替换整个列表 |
+| `name`、`output_root` | 实验名和可持续写入的共享输出目录。新实验使用新名称 |
+
+将 Teacher 凭据通过集群密钥机制导出为 `TINKER_API_KEY`。Base 只需安装 `.[harbor,tokenizer]`，独立评估也可使用该安装组合。两者都需要实际 Student 推理环境。HPC 的 Python 依赖和集群容器后端须由该分配实际支持。
+
+已发布为 Harbor 数据集的任务可用下面的命令准备。将已准备的不同任务目录分别列入 train、dev 和 test。各轮默认复用同一份 train 清单。仅选择本实验的普通软件维护和终端任务。
+
+```bash
+bash scripts/setup/prepare-tasks.sh "$HARBOR_DATASET_AT_VERSION" "$TASK_OUTPUT_DIR"
+bash scripts/hpc/run.sh configs/experiments/swebench-0.8B.yaml configs/local/hpc.yaml --method ours
+```
+
+另有 `swebench-4B.yaml`、`terminalbench-0.8B.yaml` 和 `terminalbench-4B.yaml`。工作流自行启动 Student 服务，教学结束后停止所持进程，训练后用新 HF 目录重启。每种方法、benchmark 和模型有独立输出目录。请为同一个 run 保持单一工作流进程。
+
+## 阶段命令
+
+```bash
+CFG=configs/experiments/swebench-0.8B.yaml
+LOCAL=configs/local/hpc.yaml
+rsiforteaching teach --config "$CFG" --local "$LOCAL" --method ours
+# 默认配置的运行目录，覆盖 name/output_root 时需相应调整
+RUN=runs/first-run/swebench-verified/qwen3.5-0.8B/ours
+rsiforteaching export-sft --run-dir "$RUN" --round 1
+rsiforteaching train --run-dir "$RUN" --round 1
+rsiforteaching run --config "$CFG" --local "$LOCAL" --method ours --resume
+rsiforteaching evaluate --config "$CFG" --local "$LOCAL" --checkpoint "$HF_MODEL_DIR" --split test
+rsiforteaching summarize --run-dir "$RUN"
+```
+
+`teach` 在新 run 先取得 round 0 dev 基线，并等待本轮反思和尾批。完整运行与分阶段运行二选一。同轮训练在已保存 Megatron checkpoint 和数据游标后中断时，用 `train ... --resume-training` 或 `run ... --resume --resume-training`。新轮次从上轮 HF 目录和新数据开始。独立 `evaluate` 将结果写入单独的 standalone 目录。多个 run 可一次传给 `summarize --run-dir`。
+
+## 检查与实验状态
+
+核心包在 CPU 环境完成 editable 安装、编译和 CLI 导入。五个合同测试覆盖最终响应提交、Skill 修正、训练目标与后台学习截点。两份 Qwen 模板以同一条含工具历史的样本检查了文本渲染。测试使用小型替身，不产生实验结果。运行测试可用 `python -m unittest discover -s tests -v`。
+
+本地未启动 Harbor 容器、Tinker、SGLang、Ray 或 slime 训练，未测得 benchmark 分数。实际 tokenizer 的 token 级 mask 核对命令见 [实验设置](docs/experiments.md)。随附 Prompt/Skills 是首版可运行 seed，正式研究前仍需打磨。

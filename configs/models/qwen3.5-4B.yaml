@@ -1,0 +1,3 @@
+student:
+  variant: qwen3.5-4B
+  model_args: qwen3.5-4B.sh

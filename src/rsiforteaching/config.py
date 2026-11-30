@@ -1,0 +1,45 @@
+import os
+import re
+from pathlib import Path
+
+import yaml
+
+
+def merge(a, b):
+    result = a.copy()
+    for key, value in b.items():
+        result[key] = merge(result[key], value) if isinstance(result.get(key), dict) and isinstance(value, dict) else value
+    return result
+
+
+def load_config(path, method=None, local=None):
+    path = Path(path).resolve()
+    def load(file):
+        return yaml.safe_load(file.read_text(encoding="utf-8"))
+    spec = load(path)
+    config = {}
+    for include in spec.pop("includes", []):
+        config = merge(config, load(path.parent / include))
+    config = merge(config, spec)
+    if local:
+        config = merge(config, load(Path(local)))
+    config["method"] = method or config["method"]
+    if config["method"] not in ("ours", "base", "expert_sft", "static_teaching"):
+        raise ValueError("Unknown method")
+    for key in ("assets", "output_root", "project"):
+        config[key] = str((path.parent / os.path.expandvars(config[key])).resolve())
+    return config
+
+
+def required(mapping, key):
+    value = mapping.get(key)
+    if value is None or value == "":
+        raise ValueError(f"Configure {key} for this stage")
+    return value
+
+
+def run_dir(config):
+    parts = [config["name"], config["benchmark"]["name"], config["student"]["variant"], config["method"]]
+    if any(not re.fullmatch(r"[\w.-]+", p) or p in (".", "..") for p in parts):
+        raise ValueError("Invalid run name")
+    return Path(config["output_root"]).joinpath(*parts)

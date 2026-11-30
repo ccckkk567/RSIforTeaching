@@ -1,0 +1,137 @@
+import shutil
+from pathlib import Path
+
+import yaml
+
+from rsiforteaching.config import required, run_dir
+from rsiforteaching.data.dataset import export_sft_dataset
+from rsiforteaching.evaluation.metrics import evaluation
+from rsiforteaching.integrations.service import StudentService
+from rsiforteaching.integrations.slime import train_student
+from rsiforteaching.state import read, update, write
+from rsiforteaching.teacher.skills import snapshot
+from rsiforteaching.workflows.learning import TeacherLearning
+
+
+def initialize(root, config):
+    root.mkdir(parents=True, exist_ok=True)
+    model = required(config["student"], "model_path")
+    required(config["benchmark"], "version")
+    if not Path(model).is_absolute():
+        raise ValueError("student.model_path must be an absolute HF directory")
+    if config["rounds"] < 1:
+        raise ValueError("rounds must be positive")
+    if config["method"] in ("ours", "static_teaching"):
+        shutil.copytree(Path(config["assets"]) / "teacher/seed/skills", snapshot(root, 0), dirs_exist_ok=True)
+    (root / "config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    write(root / "state.json", {"method": config["method"], "student": model, "round": 0, "stage": "baseline",
+          "version": 0, "reflections": 0, "consumed_reflections": 0, "consumed_memory": 0, "previous_dev": None})
+
+
+def open_run(config, resume):
+    root = run_dir(config)
+    if (root / "state.json").exists():
+        if not resume:
+            raise ValueError(f"Run already exists: {root}. Use --resume or choose another experiment name.")
+        saved = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+        if saved != config:
+            raise ValueError("Resume with the saved experiment configuration")
+    else:
+        initialize(root, config)
+    return root
+
+
+async def evaluate_student(root, config, split, n, checkpoint):
+    from rsiforteaching.integrations.harbor import run_job
+    directory = root / "evaluations" / split / f"{split}-round-{n:03}"
+    path = directory / "metrics.json"
+    if path.exists():
+        result = read(path)
+        if result["student"] != checkpoint:
+            raise ValueError("Existing evaluation used another checkpoint")
+        return result
+    reports = await run_job(root, config, split, n)
+    result = {**evaluation(reports, checkpoint), "split": split, "round": n}
+    write(path, result)
+    return result
+
+
+async def run_teaching(root, config, n):
+    from rsiforteaching.integrations.harbor import run_job
+    learning = TeacherLearning(root, config) if config["method"] == "ours" else None
+    try:
+        return await run_job(root, config, "teaching", n, learning)
+    finally:
+        if learning:
+            await learning.finish_teaching_round()
+
+
+def advance_round(root, config, n):
+    if n < config["rounds"] and config["method"] != "base":
+        update(root, stage="teaching", round=n + 1)
+    else:
+        update(root, stage="test")
+
+
+async def run_experiment(root, config, stop_after=None, resume_training=False):
+    service = StudentService(root, config)
+    try:
+        while True:
+            state = read(root / "state.json")
+            stage, n, current = state["stage"], state["round"], state["student"]
+            if stage == "done":
+                break
+            dataset_path = root / "datasets" / f"round_{n:03}" / "dataset.json"
+            checkpoint_path = root / "checkpoints" / f"round_{n:03}" / "checkpoint.json"
+            if stage in ("baseline", "teaching", "dev", "test"):
+                await service.activate(current)
+            if stage == "baseline":
+                await evaluate_student(root, config, "dev", 0, current)
+                update(root, previous_dev=0)
+                advance_round(root, config, 0)
+            elif stage == "teaching":
+                await run_teaching(root, config, n)
+                update(root, stage="export")
+            elif stage == "export":
+                dataset = export_sft_dataset(root, config, n)
+                if dataset["samples"]:
+                    update(root, stage="train")
+                else:
+                    advance_round(root, config, n)
+            elif stage == "train":
+                await service.stop()
+                await train_student(root, config, read(dataset_path), n, resume_training)
+                resume_training = False
+                update(root, stage="activate")
+            elif stage == "activate":
+                checkpoint = read(checkpoint_path)["inference_model_path"]
+                await service.activate(checkpoint)
+                update(root, student=checkpoint, stage="dev")
+            elif stage == "dev":
+                await evaluate_student(root, config, "dev", n, current)
+                if state["method"] == "ours":
+                    update(root, stage="feedback")
+                else:
+                    update(root, previous_dev=n)
+                    advance_round(root, config, n)
+            elif stage == "feedback":
+                def dev(i):
+                    return read(root / "evaluations/dev" / f"dev-round-{i:03}" / "metrics.json")
+                data = read(dataset_path)
+                versions = sorted({s["teacher_version"] for s in data["sources"] if s["teacher_version"] is not None})
+                feedback = {"round": n, "before": dev(state["previous_dev"]), "after": dev(n),
+                            "training": read(checkpoint_path), "dataset": data, "teacher_versions": versions}
+                write(root / "evaluations/dev" / f"feedback_{n:03}.json", feedback)
+                await TeacherLearning(root, config).learn_from_student(feedback)
+                update(root, previous_dev=n)
+                advance_round(root, config, n)
+            elif stage == "test":
+                await evaluate_student(root, config, "test", n, current)
+                update(root, stage="done")
+            else:
+                raise ValueError(f"Unknown run stage {stage}")
+            if stop_after == stage:
+                break
+    finally:
+        await service.stop()
+    return read(root / "state.json")

@@ -1,0 +1,9 @@
+benchmark:
+  name: terminal-bench
+  version: null
+  prompt: terminalbench.md
+  reward_key: reward
+  valid_rewards: [0, 1]
+  success_value: 1
+  environment: {type: null}
+  splits: {train: null, dev: null, test: null}

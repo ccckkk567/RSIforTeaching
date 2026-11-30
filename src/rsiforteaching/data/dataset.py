@@ -1,0 +1,70 @@
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+import json
+
+from rsiforteaching.data.records import Response
+from rsiforteaching.data.trajectory import steps
+from rsiforteaching.state import read, rows, write
+from rsiforteaching.student.harness import token_length
+
+
+def examples(report):
+    directory = Path(report["directory"])
+    for step in steps(directory):
+        if not step["accepted"] or step["issue"]:
+            continue
+        request = step["request"]
+        messages = request["messages"]
+        for message in messages:
+            if message["role"] == "assistant":
+                message["step_loss_mask"] = 0
+        target = Response.model_validate(step["accepted"]).message()
+        messages.append({**target, "step_loss_mask": 1})
+        metadata = {"rollout_id": report["id"], "step_index": step["step_index"], "response_source": step["source"],
+                    "student_checkpoint": report["student"], "teacher_version": report["teacher_version"]}
+        yield {"messages": messages, "tools": request["tools"], "metadata": metadata}
+
+
+def export_sft_dataset(root, config, n, length=token_length):
+    train = config["training"]
+    pool = train["pool"]
+    directory = root / "datasets" / f"round_{n:03}"
+    directory.mkdir(parents=True, exist_ok=True)
+    checkpoint = read(root / "state.json")["student"]
+    indexed = {r["id"]: r for r in rows(root / "demonstrations/index.jsonl")}
+    if pool == "explicit":
+        ids = [r["id"] for r in rows(Path(train["index"]).resolve(strict=True))]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Duplicate IDs in demonstration index")
+        selected = [indexed[i] for i in ids]
+    elif pool in ("round", "cumulative"):
+        selected = [r for r in indexed.values() if r["round"] == n or pool == "cumulative" and r["round"] < n]
+    else:
+        raise ValueError(f"Unknown demonstration pool {pool}")
+    path = directory / "train.jsonl"
+    info = {"path": str(path), "round": n, "pool": pool, "samples": 0, "sources": [], "student": checkpoint,
+            "context_length": train["sequence_length"], "preserve_history_cot": config["student"]["preserve_history_cot"]}
+    with NamedTemporaryFile("w", dir=directory, encoding="utf-8", delete=False) as stream:
+        temp = Path(stream.name)
+    try:
+        with temp.open("w", encoding="utf-8") as stream:
+            for entry in selected:
+                report = read(Path(entry["directory"]) / "result.json")
+                if report["phase"] != "teaching" or report["task_success"] is not True or report["round"] > n:
+                    raise ValueError(f"Invalid teaching demonstration {entry['id']}")
+                indices = []
+                for sample in examples(report):
+                    index = sample["metadata"]["step_index"]
+                    size = length(sample["messages"], sample["tools"], checkpoint, False)
+                    if size > train["sequence_length"]:
+                        raise ValueError(f"{report['id']} step {index}: {size} tokens exceeds {train['sequence_length']}")
+                    stream.write(json.dumps(sample, ensure_ascii=False) + "\n")
+                    indices.append(index)
+                info["samples"] += len(indices)
+                info["sources"].append({"rollout": report["id"], "teacher_version": report["teacher_version"], "steps": indices})
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+    write(directory / "dataset.json", info)
+    return info

@@ -1,0 +1,72 @@
+import argparse
+import asyncio
+import json
+from pathlib import Path
+from uuid import uuid4
+
+import yaml
+
+from rsiforteaching.config import load_config, run_dir
+from rsiforteaching.evaluation.metrics import summarize
+from rsiforteaching.integrations.service import StudentService
+from rsiforteaching.state import read
+from rsiforteaching.workflows.experiment import evaluate_student, initialize, open_run, run_experiment
+
+
+async def dispatch(args):
+    if args.command == "summarize":
+        return [summarize(Path(p).resolve()) for p in args.run_dir]
+    if args.command in ("train", "export-sft"):
+        root = Path(args.run_dir).resolve()
+        config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+        state = read(root / "state.json")
+        stage = "train" if args.command == "train" else "export"
+        if state["stage"] != stage or state["round"] != args.round:
+            raise ValueError(f"Requested {stage} round {args.round}; state is {state['stage']} round {state['round']}")
+        return await run_experiment(root, config, stage, getattr(args, "resume_training", False))
+    config = load_config(args.config, getattr(args, "method", None), args.local)
+    if args.command == "evaluate":
+        config["method"], config["student"]["model_path"] = "base", str(Path(args.checkpoint).resolve(strict=True))
+        root = run_dir(config) / "standalone" / uuid4().hex
+        initialize(root, config)
+        service = StudentService(root, config)
+        try:
+            await service.activate(config["student"]["model_path"])
+            return {"run": str(root), **await evaluate_student(root, config, args.split, 0, service.active)}
+        finally:
+            await service.stop()
+    if args.command == "teach" and config["method"] == "base":
+        raise ValueError("base has no teaching stage")
+    root = open_run(config, args.resume)
+    if args.command == "teach" and read(root / "state.json")["stage"] not in ("baseline", "teaching"):
+        raise ValueError("teach starts at baseline or teaching")
+    return await run_experiment(root, config, "teaching" if args.command == "teach" else None, args.resume_training)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="rsiforteaching")
+    subs = parser.add_subparsers(dest="command", required=True)
+    for name in ("run", "teach", "evaluate"):
+        sub = subs.add_parser(name)
+        sub.add_argument("--config", required=True)
+        sub.add_argument("--local", help="Machine-specific YAML overrides")
+        if name == "evaluate":
+            sub.add_argument("--checkpoint", required=True)
+            sub.add_argument("--split", choices=("dev", "test"), required=True)
+        else:
+            sub.add_argument("--method", choices=("ours", "base", "expert_sft", "static_teaching"))
+            sub.add_argument("--resume", action="store_true")
+            sub.add_argument("--resume-training", action="store_true", help="Restore the active round's training checkpoint")
+    for name in ("export-sft", "train"):
+        sub = subs.add_parser(name)
+        sub.add_argument("--run-dir", required=True)
+        sub.add_argument("--round", type=int, required=True)
+        if name == "train":
+            sub.add_argument("--resume-training", action="store_true")
+    subs.add_parser("summarize").add_argument("--run-dir", nargs="+", required=True)
+    args = parser.parse_args()
+    print(json.dumps(asyncio.run(dispatch(args)), ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

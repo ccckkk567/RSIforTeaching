@@ -1,0 +1,1 @@
+Read the supplied rollout or student learning feedback. Identify reusable teaching lessons that follow from the actions, observations, verifier or measured development results. Return {"experiences":[{"text":"lesson","evidence":["step or artifact reference"]}]}. An empty list is valid when the evidence supports no lesson.

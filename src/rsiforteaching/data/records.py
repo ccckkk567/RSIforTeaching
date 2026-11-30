@@ -1,0 +1,80 @@
+import json
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Command(Record):
+    command: str = Field(min_length=1)
+    cwd: str | None = None
+    timeout_sec: int | None = Field(None, gt=0)
+
+
+class ToolCall(Record):
+    id: str = Field(min_length=1)
+    name: Literal["execute"]
+    arguments: dict
+
+    @model_validator(mode="after")
+    def check_arguments(self):
+        Command.model_validate(self.arguments)
+        return self
+
+
+class Response(Record):
+    reasoning: str = ""
+    content: str = ""
+    tool_calls: list[ToolCall] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def normalize(self):
+        prefix, separator, rest = self.content.partition("</think>")
+        if separator and (prefix.lstrip().startswith("<think>") or not self.reasoning):
+            self.reasoning = self.reasoning or prefix.strip().removeprefix("<think>").strip()
+            self.content = rest.lstrip()
+        if self.content.lstrip().startswith("<think>"):
+            raise ValueError("Unterminated reasoning")
+        if not self.tool_calls and not self.content.strip():
+            raise ValueError("Empty assistant response")
+        if len({c.id for c in self.tool_calls}) != len(self.tool_calls):
+            raise ValueError("Duplicate tool call id")
+        return self
+
+    def message(self):
+        return {"role": "assistant", "content": self.content, "reasoning_content": self.reasoning,
+                "tool_calls": [{"id": c.id, "type": "function", "function": {
+                    "name": c.name, "arguments": c.arguments}} for c in self.tool_calls]}
+
+
+class Request(Record):
+    messages: list[dict]
+    tools: list[dict]
+    generation: dict
+
+    def wire(self):
+        payload = self.model_dump()
+        for message in payload["messages"]:
+            for call in message.get("tool_calls", []):
+                fn = call["function"]
+                fn["arguments"] = json.dumps(fn["arguments"], ensure_ascii=False)
+        return {"messages": payload["messages"], "tools": payload["tools"], **payload["generation"]}
+
+
+class Reply(Record):
+    response: Response | None = None
+    finish_reason: str | None = None
+    usage: dict = Field(default_factory=dict)
+    issue: str | None = None
+    raw: dict | str | None = None
+
+
+class Selection(Record):
+    source: Literal["student", "teacher_act", "revise", "expert"]
+    accepted: Response | None = None
+    proposal: Reply | None = None
+    issue: str | None = None
+    private: dict = Field(default_factory=dict)

@@ -1,0 +1,37 @@
+from copy import deepcopy
+from functools import lru_cache
+
+from rsiforteaching.data.records import Command, Request
+
+TOOLS = [{"type": "function", "function": {"name": "execute",
+          "description": "Run a shell command inside this task environment. Set cwd explicitly when needed.",
+          "parameters": Command.model_json_schema()}}]
+
+
+@lru_cache(maxsize=2)
+def tokenizer(checkpoint):
+    from transformers import AutoTokenizer
+    return AutoTokenizer.from_pretrained(checkpoint)
+
+
+def token_length(messages, tools, checkpoint, generation_prompt):
+    ids = tokenizer(checkpoint).apply_chat_template(messages, tools=tools, tokenize=True,
+           add_generation_prompt=generation_prompt, enable_thinking=True, return_dict=False)
+    return len(ids)
+
+
+def build_request(history, student):
+    messages = deepcopy(history)
+    for message in messages:
+        if message["role"] == "assistant" and not student["preserve_history_cot"]:
+            message["reasoning_content"] = ""
+    generation = {**student["generation"], "model": student["served_name"],
+                  "chat_template_kwargs": {"enable_thinking": True}}
+    return Request(messages=messages, tools=TOOLS, generation=generation)
+
+
+async def execute(environment, call, timeout):
+    args = Command.model_validate(call.arguments)
+    result = await environment.exec(command=args.command, cwd=args.cwd,
+                                   timeout_sec=min(args.timeout_sec or timeout, timeout))
+    return {"stdout": result.stdout, "stderr": result.stderr, "return_code": result.return_code}

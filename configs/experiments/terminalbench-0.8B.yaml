@@ -1,0 +1,5 @@
+includes:
+  - defaults.yaml
+  - ../models/qwen3.5-0.8B.yaml
+  - ../benchmarks/terminalbench.yaml
+  - ../training/full-sft.yaml
