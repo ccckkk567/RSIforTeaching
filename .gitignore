@@ -5,6 +5,7 @@
 /checkpoints/
 /datasets/
 /configs/local/
+/RSIforTeaching_Codex_Implementation_Plan.md
 .venv/
 __pycache__/
 *.py[cod]
