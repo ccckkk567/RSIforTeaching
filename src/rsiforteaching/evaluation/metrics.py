@@ -4,6 +4,27 @@ from pathlib import Path
 from rsiforteaching.state import read, rows
 
 
+def verdict(result, benchmark):
+    if result.get("reward_valid", False):
+        verifier = result.get("verifier_result") or {}
+        rewards = verifier.get("rewards") or {}
+        reward = rewards.get(benchmark["reward_key"])
+        if not isinstance(reward, (int, float)) or reward not in benchmark["valid_rewards"]:
+            return None, "unknown_verifier_result"
+        passed = reward == benchmark["success_value"]
+        return passed, "passed" if passed else "failed"
+
+    error = result.get("exception_info")
+    if error:
+        name = error.get("exception_type", "")
+        timing = result.get("verifier") or {}
+        at = error.get("occurred_at")
+        in_verifier = (at and timing.get("started_at") and at >= timing["started_at"]
+                       and (not timing.get("finished_at") or at <= timing["finished_at"]))
+        return None, "verifier_error" if "verif" in name.lower() or in_verifier else "infrastructure_error"
+    return None, "unknown_verifier_result"
+
+
 def evaluation(reports, checkpoint):
     if not reports:
         raise ValueError("Empty evaluation")

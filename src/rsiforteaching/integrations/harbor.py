@@ -8,6 +8,7 @@ from harbor.job import Job
 from harbor.models.job.config import JobConfig
 
 from rsiforteaching.data.trajectory import Trajectory
+from rsiforteaching.evaluation.metrics import verdict
 from rsiforteaching.integrations.inference import Student
 from rsiforteaching.interaction.controller import choose
 from rsiforteaching.interaction.rollout import run_rollout
@@ -81,24 +82,6 @@ def task_paths(benchmark, split):
     if not tasks or any(not (p / "task.toml").is_file() for p in tasks):
         raise ValueError(f"Configure a nonempty {split} manifest of Harbor task directories")
     return tasks
-
-
-def verdict(result, benchmark):
-    verifier = result.get("verifier_result")
-    rewards = (verifier or {}).get("rewards") or {}
-    error = result.get("exception_info")
-    if error:
-        name = error.get("exception_type", "")
-        timing = result.get("verifier") or {}
-        at = error.get("occurred_at")
-        in_verifier = (at and timing.get("started_at") and at >= timing["started_at"]
-                       and (not timing.get("finished_at") or at <= timing["finished_at"]))
-        return None, "verifier_error" if "verif" in name.lower() or in_verifier else "infrastructure_error"
-    reward = rewards.get(benchmark["reward_key"])
-    if not isinstance(reward, (int, float)) or reward not in benchmark["valid_rewards"]:
-        return None, "unknown_verifier_result"
-    passed = reward == benchmark["success_value"]
-    return passed, "passed" if passed else "failed"
 
 
 async def run_job(root, config, phase, round_no, learning=None):
