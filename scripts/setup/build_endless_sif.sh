@@ -6,13 +6,13 @@ base=$(realpath -e -- "$1")
 dest=$(realpath -m -- "$2")/endless-terminals
 first=$3
 count=$4
-[[ $first =~ ^(0|[1-9][0-9]*)$ && $count =~ ^[1-9][0-9]*$ ]] && (( first + count <= 320 )) ||
+[[ $first =~ ^(0|[1-9][0-9]{0,2})$ && $count =~ ^[1-9][0-9]{0,2}$ ]] && (( first + count <= 320 )) ||
     { echo "Invalid zero-based slice: $first + $count" >&2; exit 2; }
 [[ $(uname -m) == x86_64 ]] || { echo "An x86_64 builder is required" >&2; exit 1; }
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 splits="$repo/configs/splits/v1/terminalbench"
-mapfile -t train < "$splits/train.txt"
-mapfile -t dev < "$splits/dev.txt"
+mapfile -t train < <(sed 's/\r$//' "$splits/train.txt")
+mapfile -t dev < <(sed 's/\r$//' "$splits/dev.txt")
 tasks=("${train[@]}" "${dev[@]}")
 [[ ${#train[@]} == 256 && ${#dev[@]} == 64 && $(printf '%s\n' "${tasks[@]}" | sort -u | wc -l) -eq 320 ]] ||
     { echo "Expected distinct 256/64 Endless manifests" >&2; exit 1; }

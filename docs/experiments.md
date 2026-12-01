@@ -94,11 +94,13 @@ prep=$(sbatch --parsable "${cpu[@]}" --time=02:00:00 --job-name=endless-prepare 
 deps=("${prep%%;*}")
 ```
 
-优先复用经来源核验的 x86 Ubuntu 22.04 基础 SIF。Helios 已提交的基础镜像作业若仍在运行，将其 ID 追加到 `deps`。仅需重新拉取时执行以下代码，`BASE_REF` 可指向已确认的 amd64 OCI digest。作业将实际可查询的 digest、拉取来源和基座文件哈希写入日志。
+优先复用经来源核验的 x86 Ubuntu 22.04 基础 SIF。已有基础镜像作业正在运行时，先将其实际 ID 填入 `BASE_JOB`。需要重新拉取时，`BASE_REF` 可指定已确认的 amd64 OCI digest。新作业将实际可查询的 digest、拉取来源和基座文件哈希写入日志。
 
 ```bash
 export BASE_REF="${BASE_REF:-docker://ubuntu:22.04}"
-if [[ ! -s "$BASE" ]]; then
+if [[ -n ${BASE_JOB:-} ]]; then
+  deps+=("${BASE_JOB%%;*}")
+elif [[ ! -s "$BASE" ]]; then
   basejob=$(sbatch --parsable "${cpu[@]}" --time=01:00:00 --job-name=endless-base \
     --output="$LOGS/%x-%j.log" \
     --wrap='set -eu
