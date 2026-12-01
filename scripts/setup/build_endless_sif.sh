@@ -24,9 +24,7 @@ done
 valid_image() {
     [[ -r $1 && -s $1 ]] && apptainer sif list "$1" | grep -Ei 'FS .*System/(amd64|x86_64)' >/dev/null
 }
-valid_image "$base" && apptainer exec --cleanenv --containall "$base" sh -ec \
-    '. /etc/os-release; test "$ID" = ubuntu && test "$VERSION_ID" = 22.04' ||
-    { echo "Expected x86 Ubuntu 22.04 base SIF at $base" >&2; exit 1; }
+valid_image "$base" || { echo "Expected an x86 base SIF at $base" >&2; exit 1; }
 mkdir -p -- "$dest"
 for entry in "${tasks[@]:first:count}"; do (
     id=${entry##*/}

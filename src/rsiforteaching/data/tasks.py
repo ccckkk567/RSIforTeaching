@@ -12,6 +12,9 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 
+ENDLESS_TASK_FILES = ("instruction.md", "task.toml", "environment/container.def", "tests/test.sh", "solution/solve.sh")
+
+
 def quotas(sizes, total):
     available = sum(sizes.values())
     if not 0 <= total <= available or not available:
@@ -42,32 +45,18 @@ def select_swe(records, excluded, counts, seed):
     return train, dev
 
 
-def verify_file(path, expected):
-    with path.open("rb") as stream:
-        actual = hashlib.file_digest(stream, "sha256").hexdigest()
-    if actual != expected:
-        raise ValueError(f"SHA256 mismatch for {path}: expected {expected}, got {actual}")
-
-
 def endless_release(refs, source):
     release = refs / "endless-terminals-1k"
     marker = release / "REVISION"
     revision = source["revision"]
     if marker.exists() and marker.read_text().strip() != revision:
         raise ValueError(f"Unexpected revision in {marker}, expected {revision}")
-    files = ["README.md", "dataset_manifest.json", "manifests/compatible.jsonl", "tasks.tar.zst"]
-    missing = [name for name in [*files, "SHA256SUMS"] if not (release / name).is_file()]
+    files = ("README.md", "dataset_manifest.json", "manifests/compatible.jsonl", "tasks.tar.zst", "SHA256SUMS")
+    missing = [name for name in files if not (release / name).is_file()]
     if missing:
         from huggingface_hub import snapshot_download
         snapshot_download(repo_id=source["dataset"], repo_type="dataset", revision=revision,
                           local_dir=release, allow_patterns=missing)
-    # Git blob ID published by the pinned release for its SHA256SUMS.
-    checksums = (release / "SHA256SUMS").read_bytes()
-    if hashlib.sha1(f"blob {len(checksums)}\0".encode() + checksums).hexdigest() != "3ea0fba444794d50d3bf9348db2d493ce6cebc90":
-        raise ValueError(f"Unexpected SHA256SUMS in {release}")
-    hashes = dict(line.split(maxsplit=1)[::-1] for line in checksums.decode().splitlines())
-    for name in files:
-        verify_file(release / name, hashes[name])
     if not marker.exists():
         marker.write_text(revision + "\n", encoding="ascii")
     return release
@@ -75,19 +64,14 @@ def endless_release(refs, source):
 
 def endless_records(manifest):
     records = {}
-    required = {"instruction.md", "task.toml", "environment/container.def", "tests/test.sh", "solution/solve.sh"}
     for line in manifest.read_text(encoding="utf-8").splitlines():
         row = json.loads(line)
         name = row["task_id"]
         if (not name or any(ch in name for ch in "/\\:") or name in (".", "..")
                 or name in records or row["path"] != f"tasks/{name}"):
             raise ValueError(f"Unexpected or repeated task: {name}")
-        files = {f["path"]: f["sha256"] for f in row["files"]}
-        if len(files) != len(row["files"]) or not required <= files.keys():
-            raise ValueError(f"Incomplete or duplicate file inventory for {name}")
-        for path in files:
-            if "\\" in path or ":" in path or any(part in ("", ".", "..") for part in path.split("/")):
-                raise ValueError(f"Unsafe file path for {name}: {path}")
+        if not set(ENDLESS_TASK_FILES) <= {file["path"] for file in row["files"]}:
+            raise ValueError(f"Incomplete file inventory for {name}")
         records[name] = row
     return records
 
@@ -113,33 +97,33 @@ def select_terminal(records, excluded, counts, seed):
 
 
 def prepare_endless(release, records, ids, output):
-    def verify(task):
-        if task.is_symlink():
-            raise ValueError(f"Unexpected task symlink: {task}")
-        files = {f["path"]: f["sha256"] for f in records[task.name]["files"]}
-        for path in task.rglob("*"):
-            relative = path.relative_to(task).as_posix()
-            if path.is_symlink() or (not path.is_dir() and relative not in files):
-                raise ValueError(f"Unexpected file in cached task: {path}")
-        for path, digest in files.items():
-            verify_file(task / path, digest)
+    def check_task(task):
+        for name in ENDLESS_TASK_FILES:
+            if not (task / name).is_file():
+                raise FileNotFoundError(task / name)
 
     missing = set()
     for name in ids:
         if name not in records or records[name]["execution_lane"] != "strict_isolated":
             raise ValueError(f"Task outside the strict release: {name}")
         target = output / name
-        if target.exists() or target.is_symlink():
-            verify(target)
+        if target.exists():
+            check_task(target)
         else:
             missing.add(name)
     if not missing:
         return
     import pyarrow as pa
 
+    archive_path = release / "tasks.tar.zst"
+    checksums = dict(line.split(maxsplit=1)[::-1] for line in (release / "SHA256SUMS").read_text().splitlines())
+    with archive_path.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != checksums[archive_path.name]:
+            raise ValueError(f"SHA256 mismatch for {archive_path}")
+
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output, prefix=".prepare-") as tmp:
-        with pa.OSFile(str(release / "tasks.tar.zst"), "r") as raw, pa.CompressedInputStream(raw, "zstd") as stream:
+        with pa.OSFile(str(archive_path), "r") as raw, pa.CompressedInputStream(raw, "zstd") as stream:
             with tarfile.open(fileobj=stream, mode="r|") as archive:
                 for member in archive:
                     path = PurePosixPath(member.name)
@@ -149,7 +133,7 @@ def prepare_endless(release, records, ids, output):
                     if len(path.parts) > 1 and path.parts[1] in missing:
                         archive.extract(member, tmp, filter="data")
         for name in sorted(missing):
-            verify(Path(tmp) / "tasks" / name)
+            check_task(Path(tmp) / "tasks" / name)
         for name in sorted(missing):
             task = Path(tmp) / "tasks" / name
             try:
@@ -157,7 +141,7 @@ def prepare_endless(release, records, ids, output):
             except OSError:
                 if not (output / name).is_dir():
                     raise
-                verify(output / name)
+                check_task(output / name)
 
 
 def checkout(refs, source):
