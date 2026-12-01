@@ -64,10 +64,17 @@ async def run_teaching(root, config, n):
     from rsiforteaching.integrations.harbor import run_job
     learning = TeacherLearning(root, config) if config["method"] == "ours" else None
     try:
-        return await run_job(root, config, "teaching", n, learning)
-    finally:
+        reports = await run_job(root, config, "teaching", n, learning)
+    except BaseException as error:
         if learning:
-            await learning.finish_teaching_round()
+            try:
+                await learning.drain_pending()
+            except BaseException as cleanup_error:
+                error.add_note(f"Draining pending teacher work also failed: {cleanup_error!r}")
+        raise
+    if learning:
+        await learning.finish_teaching_round()
+    return reports
 
 
 def advance_round(root, config, n):
