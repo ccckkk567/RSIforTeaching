@@ -1,9 +1,37 @@
 import json
+import os
 import time
+from urllib.parse import urlsplit
 
 import httpx
 
 from rsiforteaching.data.records import Reply, Response, ToolCall
+
+
+def student_connection(config):
+    def from_env(option):
+        name = config[option]
+        if not isinstance(name, str) or not name or not (value := os.getenv(name, "")).strip():
+            raise ValueError(f"Set the environment variable configured by student.{option}")
+        return value
+
+    url = from_env("api_url_env") if "api_url_env" in config else config["api_url"]
+    key = from_env("api_key_env") if "api_key_env" in config else None
+    if "api_url_env" in config or key is not None:
+        try:
+            endpoint = urlsplit(url)
+            valid = (endpoint.scheme in ("http", "https") and endpoint.hostname
+                     and endpoint.hostname not in ("0.0.0.0", "::") and endpoint.port
+                     and endpoint.username is None and endpoint.password is None
+                     and not endpoint.query and not endpoint.fragment and "\\" not in url
+                     and not any(c.isspace() or ord(c) < 32 for c in url))
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("Expected a Student HTTP(S) endpoint with a hostname and explicit port")
+        if key is not None and (not key.isascii() or not key.isprintable() or any(c.isspace() for c in key)):
+            raise ValueError("Invalid value in student.api_key_env")
+    return url.rstrip("/"), key
 
 
 def parse_message(message):
@@ -19,14 +47,17 @@ def parse_message(message):
 
 class Student:
     def __init__(self, config):
-        self.url = config["api_url"].rstrip("/") + "/chat/completions"
+        url, key = student_connection(config)
+        self.url = url + "/chat/completions"
+        self.headers = {"Authorization": f"Bearer {key}"} if key else {}
+        self.trust_env = "api_url_env" not in config and key is None
         self.timeout = config["request_timeout"]
 
     async def generate(self, request):
         start = time.monotonic()
         raw, usage, finish = None, {}, None
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as http:
+            async with httpx.AsyncClient(timeout=self.timeout, headers=self.headers, trust_env=self.trust_env) as http:
                 reply = await http.post(self.url, json=request.wire())
                 raw = reply.text
                 reply.raise_for_status()
