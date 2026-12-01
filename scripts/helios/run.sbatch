@@ -1,0 +1,66 @@
+#!/bin/bash
+set -euo pipefail
+set +x
+umask 077
+[[ $(uname -m) == x86_64 ]] || { echo 'Expected x86_64 CPU component' >&2; exit 1; }
+if ! type module >/dev/null 2>&1; then
+    for init in /etc/profile.d/lmod.sh /etc/profile.d/modules.sh; do
+        if [[ -r $init ]]; then source "$init"; break; fi
+    done
+fi
+module load GCCcore/13.3.0 Python/3.12.3
+source "$RSI_CPU_VENV/bin/activate"
+if ! command -v singularity >/dev/null && command -v apptainer >/dev/null; then
+    export PATH="$RSI_REPO/scripts/helios/bin:$PATH"
+fi
+if [[ -n ${RSI_CREDENTIALS_FILE:-} ]]; then
+    set -a
+    source "$RSI_CREDENTIALS_FILE"
+    set +a
+fi
+# Prevent inherited env passthrough or bind requests from expanding task-container access.
+for var in ${!APPTAINERENV_@} ${!SINGULARITYENV_@} APPTAINER_BIND APPTAINER_BINDPATH SINGULARITY_BIND SINGULARITY_BINDPATH; do
+    unset "$var"
+done
+fields=$(python "$RSI_REPO/scripts/helios/job-config.py" "$@")
+mapfile -t job <<< "$fields"
+export RSI_RUN_ROOT=${job[0]} RSI_OUTPUT_ROOT=${job[1]} RSI_INFERENCE_GPUS=${job[2]} RSI_TRAINING_GPUS=${job[3]}
+export RSI_SLIME=${job[4]} RSI_MODEL=${job[5]}
+export RSI_GPU_COMPONENT=${SLURM_JOB_ID_HET_GROUP_1:?Missing GPU component job ID}
+[[ $RSI_GPU_COMPONENT =~ ^[0-9]+$ ]] || { echo 'Invalid GPU component ID' >&2; exit 1; }
+nodes=$(scontrol show hostnames "${SLURM_JOB_NODELIST_HET_GROUP_1:?Missing GPU component nodes}")
+[[ -n $nodes && $nodes != *$'\n'* ]] || { echo 'Expected exactly one GPU node' >&2; exit 1; }
+export RSI_STUDENT_API_URL="http://$nodes:$(python -c 'import secrets; print(20000 + secrets.randbelow(30000))')/v1"
+RSI_STUDENT_API_KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')
+export RSI_STUDENT_API_KEY
+attempts="$RSI_GROUP/logs/helios/attempts"
+mkdir -p -- "$attempts" "$RSI_OUTPUT_ROOT"
+RSI_ATTEMPT=$(mktemp -d "$attempts/$SLURM_JOB_ID.XXXXXXXX")
+export RSI_ATTEMPT
+export TMPDIR="$RSI_ATTEMPT/cpu-tmp"
+mkdir -p -- "$TMPDIR"
+case $1 in
+    evaluate) ;; # The existing CLI creates an independent standalone UUID.
+    *)
+        mkdir -p -- "$RSI_RUN_ROOT"
+        exec 8>"$RSI_RUN_ROOT/.helios.lock"
+        flock -n 8 || { echo "Another workflow owns $RSI_RUN_ROOT" >&2; exit 1; }
+        ;;
+esac
+printf 'CPU %s, GPU component %s on %s, attempt %s\n' "$(hostname)" "$RSI_GPU_COMPONENT" "$nodes" "$RSI_ATTEMPT"
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    bash "$RSI_REPO/scripts/helios/gpu-python.sh" cleanup || { (( rc != 0 )) || rc=1; }
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+if [[ $1 == check ]]; then
+    while [[ $1 != -- ]]; do shift; done
+    shift
+    "$@"
+else
+    python -m rsiforteaching.cli "$@"
+fi

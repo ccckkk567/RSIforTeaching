@@ -1,0 +1,24 @@
+# Generate machine-local absolute paths using the instructions in docs/helios.md.
+name: v1-helios
+output_root: /ABS/GROUP/outputs/helios
+tracking: {mode: online, project: RSIforTeaching, workspace: null}
+benchmark:
+  environment:
+    type: null
+    import_path: rsiforteaching.integrations.local_sif:LocalSIFEnvironment
+    kwargs:
+      sif_root: /ABS/DATA/containers/tasks
+student:
+  model_path: /ABS/DATA/models/hfhub/models--Qwen--Qwen3.5-0.8B/snapshots/2fc06364715b967f1860aea9cf38778875588b17
+  api_url_env: RSI_STUDENT_API_URL
+  api_key_env: RSI_STUDENT_API_KEY
+inference:
+  python: /ABS/HELIOS_REPO/scripts/helios/inference-python
+  tp: 1
+  bind_host: 0.0.0.0
+  readiness: log-and-http
+training:
+  slime_path: /ABS/DATA/runtimes/slime
+  python: /ABS/HELIOS_REPO/scripts/helios/training-python
+  nodes: 1
+  gpus_per_node: 1
