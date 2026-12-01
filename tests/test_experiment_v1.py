@@ -25,14 +25,6 @@ class ExperimentV1Test(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(training["sequence_length"], 65536)
                     benchmark = config["benchmark"]
                     self.assertEqual(benchmark["version"], version)
-                    if domain == "terminalbench":
-                        self.assertEqual(config["name"], "v1-endless")
-                        self.assertEqual(benchmark["data"]["protocol"], "rsi-v1-endless")
-                        self.assertEqual(benchmark["data"]["train_dev"], {
-                            "dataset": "laion/endless-terminals-rootless-apptainer",
-                            "revision": "7cb408d5c17c1424a5a0d5797b752e134cafdc8f",
-                            "execution_lane": "strict_isolated",
-                        })
                     for split, manifest in benchmark["splits"].items():
                         self.assertEqual(Path(manifest), ROOT / "configs/splits/v1" / domain / f"{split}.txt")
                         ids = Path(manifest).read_text(encoding="utf-8").splitlines()

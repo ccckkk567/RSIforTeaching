@@ -4,7 +4,7 @@
 
 ## 1. 独立 checkout、数据和解释器
 
-在登录节点的新 shell 中执行以下设置。另开 shell 时重新设置变量并激活同一个 CPU 环境。
+先将分支推送到 origin。在登录节点的新 shell 中执行以下设置。另开 shell 时重新设置变量并激活同一个 CPU 环境。
 
 ```bash
 export RSI_ROOT=/net/home/plgrid/plgrunqilin/fat01
@@ -41,25 +41,22 @@ df -h "$RSI_GROUP" "$RSI_DATA"
 df -i "$RSI_GROUP" "$RSI_DATA"
 ```
 
-在干净的 Helios checkout 中执行 `git pull --ff-only origin hpc/helios`。独立 CPU 环境需要访问固定的依赖或已有安装缓存。ARM 侧使用已有 SIF、训练 venv、固定 slime 和已打匹配补丁的 Megatron。先核对 `git -C "$RSI_DATA/runtimes/slime" rev-parse HEAD` 为 `e3b669fd1919b12e9c30749cbb11becfd6a271ce`，以及 `git -C "$RSI_MEGATRON" rev-parse HEAD` 和本地补丁与交接记录相符（基线 `ae76c60e6c35d913867d6dd7bad0f30b128b54e7`）。
+若分支已有新的提交，请在干净的 Helios checkout 中执行 `git pull --ff-only origin hpc/helios`。独立 CPU 环境需要访问固定的依赖或已有安装缓存。ARM 侧使用已有 SIF、训练 venv、固定 slime 和已打匹配补丁的 Megatron；运行时无需安装软件。先核对 `git -C "$RSI_DATA/runtimes/slime" rev-parse HEAD` 为 `e3b669fd1919b12e9c30749cbb11becfd6a271ce`，以及 `git -C "$RSI_MEGATRON" rev-parse HEAD` 和本地补丁与交接记录相符（基线 `ae76c60e6c35d913867d6dd7bad0f30b128b54e7`）。
 
 ### Terminal 数据与 SIF
 
-沿用本节的 `benchmark_data` 软链接。已有 1,000 题放在 `$RSI_GROUP/data/RSIforTeaching/tasks/endless-terminals` 时，`prepare` 校验并复用固定 train/dev 清单中的 320 题。数据准备复用 x86 数据 venv 和发布缓存。使用以下变量后，执行[两站共用的准备、样本构建及 array 命令](experiments.md#orion-terminal-数据与镜像)。
+复用现有 `benchmark_data` 链接、Endless 发布缓存和 x86 Ubuntu 22.04 基础镜像。设置以下变量，再运行[两站共用的 prepare 和 array 命令](experiments.md#orion-terminal-数据与镜像)。如果基础镜像作业仍在运行，将已有作业 ID 填入 `BASE_JOB`。
 
 ```bash
 export REPO="$RSI_REPO" DATA_ENV="$RSI_DATA/env/rsi-data-x86" REFS="$RSI_GROUP/references"
 export SIF_ROOT="$RSI_DATA/containers/tasks" BASE="$RSI_DATA/containers/base/ubuntu_22.04.sif"
 export LOGS="$RSI_GROUP/logs/endless-helios"
-mkdir -p "$LOGS"
 cpu=(--partition=plgrid --account=plggdvps01-cpu --qos=normal --nodes=1 --ntasks=1 --cpus-per-task=2 --mem=8G)
 ```
 
-在现有 Helios 基础镜像作业成功后复用 `$BASE`。作业仍在运行时，将实际作业 ID 填入 `BASE_JOB` 再执行共用命令。样本构建和下文 H4 的 Terminal 验收通过后再提交 `0-31%16` 的正式镜像 array。记录两站实际的 x86 基础 SIF 来源和哈希。旧 SWE-Gym SIF 和正在构建的 Verified 镜像继续使用原目录。
-
 ## 2. 生成正式与冒烟配置
 
-下面的命令使用稳定的绝对路径并保留已手动配置的文件。Terminal 为每个模型尺寸生成独立 local YAML。每个尺寸的 TP 和 GPU 数须与分配匹配。正式配置采用模板中的 online tracking，冒烟使用独立目录并关闭 tracking。
+下面的生成命令使用稳定的绝对路径。重新执行时会复用相同内容，遇到已手动调过的文件会报告路径。每个尺寸可分别调整 TP 和每节点 GPU 数；这些值须与分配匹配。正式配置采用模板中的 online tracking，冒烟使用独立目录并关闭 tracking。
 
 ```bash
 python - <<'PY'
@@ -117,10 +114,9 @@ PY
 CFG=configs/experiments/swebench-0.8B.yaml
 TERMINAL=configs/experiments/terminalbench-0.8B.yaml
 LOCAL=configs/local/helios-0.8B.yaml
-TERMINAL_LOCAL=configs/local/helios-terminal-0.8B.yaml
 SMOKE=configs/local/helios-smoke.yaml
 H5=configs/local/helios-h5-swe.yaml
-export CFG TERMINAL LOCAL TERMINAL_LOCAL SMOKE H5
+export CFG TERMINAL LOCAL SMOKE H5
 export RSI_GPU_COUNT=1 RSI_GPU_CORES=8 RSI_CPU_CORES=16
 export RSI_CPU_MEM=96G RSI_GPU_MEM=64G RSI_WALLTIME=00:30:00
 ```
@@ -139,10 +135,9 @@ for f in scripts/helios/{*.sh,*.sbatch,inference-python,training-python,bin/sing
     bash -n "$f" || exit 1
 done
 python scripts/helios/preflight.py --config "$CFG" --local "$LOCAL" --method ours --split dev --gpus "$RSI_GPU_COUNT" --cpu-memory-mb 98304
-python scripts/helios/preflight.py --config "$TERMINAL" --local "$TERMINAL_LOCAL" --method ours --split all --gpus "$RSI_GPU_COUNT" --cpu-memory-mb 98304
 ```
 
-将 `--split` 换为当前阶段的 train、dev、test 或 all，并将内存换成实际申请的 MiB。镜像源路径为 `$RSI_DATA/containers/tasks`。SWE-Gym、Verified、Endless Terminals 用各自子目录中的 `task_id.sif`，Terminal-Bench 2.1 用根目录中的规范化 `docker_image.sif`。预检遇到缺镜像或不支持的任务契约时，记录题目、期望文件和错误。正式清单保持原样。
+将 `--split` 换为当前阶段的 train、dev、test 或 all，并将内存值换成实际申请的 MiB。镜像源路径为 `$RSI_DATA/containers/tasks`。SWE-Gym、Verified 和 Endless Terminals 使用各自子目录中的 `task_id.sif`，Terminal-Bench 2.1 使用根目录中的规范化 `docker_image.sif`。Terminal 可沿用现有预检，配对 `terminalbench-0.8B.yaml` 与 `configs/local/helios-terminal-0.8B.yaml`，4B 同理。
 
 ## 4. 实机验收
 
@@ -168,6 +163,8 @@ bash scripts/helios/submit.sh check --config "$CFG" --local "$SMOKE" -- \
 
 **H4 Harbor**。在登录节点已设置上述变量的 shell 中申请一个独立的 x86 交互 Step。已有获批 CPU 计算 shell 时可以直接使用。
 
+Terminal 的网络、挂载条件与原 verifier 验收见[共同说明](experiments.md#terminal-本地-sif-验收)。
+
 ```bash
 srun --partition=plgrid --account=plggdvps01-cpu --qos=normal \
   --nodes=1 --ntasks=1 --cpus-per-task="$RSI_CPU_CORES" --mem="$RSI_CPU_MEM" \
@@ -181,29 +178,17 @@ cd "$RSI_REPO"
 module load GCCcore/13.3.0 Python/3.12.3
 source "$RSI_CPU_VENV/bin/activate"
 command -v singularity >/dev/null || export PATH="$RSI_REPO/scripts/helios/bin:$PATH"
-for split in train test; do
-    python scripts/helios/smoke-harbor.py --config "$CFG" --local "$SMOKE" \
-      --split "$split" --output "$RSI_GROUP/outputs/helios-smoke/harbor" || exit 1
+for cfg in "$CFG" "$TERMINAL"; do
+    for split in train test; do
+        python scripts/helios/smoke-harbor.py --config "$cfg" --local "$SMOKE" \
+          --split "$split" --output "$RSI_GROUP/outputs/helios-smoke/harbor" || exit 1
+    done
 done
 python scripts/helios/smoke-harbor.py --config "$CFG" --local "$SMOKE" \
   --split train --output "$RSI_GROUP/outputs/helios-smoke/harbor" --isolation
 ```
 
-Terminal 验收沿用同一脚本。在[核对共享主机网络、挂载与站点策略](experiments.md#terminal-本地-sif-验收)后，先验证已建好的两题。每题 Oracle 必须返回 1，两个串行的隔离 Nop trial 必须都返回 0 且写入各自的 marker。Terminal-Bench 2.1 的既有镜像可在同一 CPU Step 验证 verifier。
-
-```bash
-OUT="$RSI_GROUP/outputs/helios-smoke/harbor"
-head -n 2 configs/splits/v1/terminalbench/train.txt | while read -r rel; do
-    python scripts/helios/smoke-harbor.py --config "$TERMINAL" --local "$TERMINAL_LOCAL" \
-      --split train --task "${rel##*/}" --output "$OUT" --oracle --expect-reward 1 || exit 1
-    python scripts/helios/smoke-harbor.py --config "$TERMINAL" --local "$TERMINAL_LOCAL" \
-      --split train --task "${rel##*/}" --output "$OUT" --isolation --expect-reward 0 || exit 1
-done
-python scripts/helios/smoke-harbor.py --config "$TERMINAL" --local "$TERMINAL_LOCAL" \
-  --split test --output "$OUT"
-```
-
-记录实际任务、SIF、verifier 和清理日志。若 fakeroot mode 4 失败，保留任务 ID、版本与实际错误，并暂停该任务的正式执行。[Apptainer fakeroot](https://apptainer.org/docs/user/1.5/fakeroot.html)
+记录实际任务和 SIF。检查真实的环境启动、命令、verifier、有效 reward 与清理。Nop 的有效零奖励可以通过基础设施检查。若 Apptainer 仅能使用 fakeroot 命令的 mode 4，官方要求 sandbox；保留实际错误、版本、trial/verifier 日志，将该后端标记为阻塞。保留上游的隔离与能力检查。[Apptainer fakeroot](https://apptainer.org/docs/user/1.5/fakeroot.html)
 
 **H5 短闭环**。确认独立 smoke 清单中的四个任务都有可用镜像。运行后检查实际写出的 train 样本数、Megatron checkpoint、HF 导出、重载、dev、feedback 和 test。无成功示范时状态机允许跳过训练，应记录未覆盖的阶段，保留 H3 的独立证据。
 
@@ -218,8 +203,7 @@ bash scripts/helios/submit.sh run --config "$CFG" --local "$H5" --method ours
 ```bash
 # 设置已验证的 RSI_WALLTIME、RSI_GPU_COUNT、CPU/GPU 内存与 local 中的并行度后
 bash scripts/helios/submit.sh run --config "$CFG" --local "$LOCAL" --method ours
-# Terminal 与同尺寸的独立 local 配对
-bash scripts/helios/submit.sh run --config "$TERMINAL" --local "$TERMINAL_LOCAL" --method ours
+bash scripts/helios/submit.sh run --config "$TERMINAL" --local configs/local/helios-terminal-0.8B.yaml --method ours
 squeue -u "$USER"
 # 复制提交输出中的实际编号
 read -rp 'Helios job ID: ' jid

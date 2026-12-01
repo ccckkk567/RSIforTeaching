@@ -132,13 +132,13 @@ def main():
         present = 0
         for task in tasks:
             try:
-                spec = TaskConfig.model_validate_toml((task / "task.toml").read_text(encoding="utf-8"))
+                spec = TaskConfig.model_validate_toml((task / "task.toml").read_text())
                 resolve_sif(task / "environment", options.sif_root, spec.environment.docker_image)
                 present += 1
                 problems.extend(f"{task.name}: {issue}" for issue in task_requirements(task, spec, options.sif_root))
                 memory.append(spec.environment.memory_mb or 0)
             except (ValueError, OSError) as error:
-                problems.append(f"{task.name}: {error}")
+                problems.append(str(error))
         concurrency = config["teaching" if split == "train" else "evaluation"]["concurrency"]
         known_total = sum(sorted(memory, reverse=True)[:concurrency])
         print(f"{split}: {present}/{len(tasks)} readable SIFs; top {concurrency} task memory requests sum to "
