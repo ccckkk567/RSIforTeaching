@@ -43,17 +43,6 @@ df -i "$RSI_GROUP" "$RSI_DATA"
 
 若分支已有新的提交，请在干净的 Helios checkout 中执行 `git pull --ff-only origin hpc/helios`。独立 CPU 环境需要访问固定的依赖或已有安装缓存。ARM 侧使用已有 SIF、训练 venv、固定 slime 和已打匹配补丁的 Megatron；运行时无需安装软件。先核对 `git -C "$RSI_DATA/runtimes/slime" rev-parse HEAD` 为 `e3b669fd1919b12e9c30749cbb11becfd6a271ce`，以及 `git -C "$RSI_MEGATRON" rev-parse HEAD` 和本地补丁与交接记录相符（基线 `ae76c60e6c35d913867d6dd7bad0f30b128b54e7`）。
 
-### Terminal 数据与 SIF
-
-复用现有 `benchmark_data` 链接、Endless 发布缓存和 x86 Ubuntu 22.04 基础镜像。设置以下变量，再运行[两站共用的 prepare 和 array 命令](experiments.md#orion-terminal-数据与镜像)。如果基础镜像作业仍在运行，将已有作业 ID 填入 `BASE_JOB`。
-
-```bash
-export REPO="$RSI_REPO" DATA_ENV="$RSI_DATA/env/rsi-data-x86" REFS="$RSI_GROUP/references"
-export SIF_ROOT="$RSI_DATA/containers/tasks" BASE="$RSI_DATA/containers/base/ubuntu_22.04.sif"
-export LOGS="$RSI_GROUP/logs/endless-helios"
-cpu=(--partition=plgrid --account=plggdvps01-cpu --qos=normal --nodes=1 --ntasks=1 --cpus-per-task=2 --mem=8G)
-```
-
 ## 2. 生成正式与冒烟配置
 
 下面的生成命令使用稳定的绝对路径。重新执行时会复用相同内容，遇到已手动调过的文件会报告路径。每个尺寸可分别调整 TP 和每节点 GPU 数；这些值须与分配匹配。正式配置采用模板中的 online tracking，冒烟使用独立目录并关闭 tracking。
@@ -70,7 +59,7 @@ out.mkdir(exist_ok=True)
 def save(path, content):
     if path.exists():
         if path.read_text() != content:
-            print(f"Keeping existing local file: {path}")
+            raise SystemExit(f"Review existing local file: {path}")
     else:
         path.write_text(content)
 
@@ -83,11 +72,7 @@ for size, revision in {
         template = template.replace("/ABS/" + name, str(value))
     local = yaml.safe_load(template)
     local["student"]["model_path"] = str(data / f"models/hfhub/models--Qwen--Qwen3.5-{size}/snapshots" / revision)
-    swe = out / f"helios-{size}.yaml"
-    save(swe, yaml.safe_dump(local, sort_keys=False))
-    terminal = yaml.safe_load(swe.read_text())
-    terminal["name"] = "v1-endless-helios"
-    save(out / f"helios-terminal-{size}.yaml", yaml.safe_dump(terminal, sort_keys=False))
+    save(out / f"helios-{size}.yaml", yaml.safe_dump(local, sort_keys=False))
     if size == "0.8B":
         local.update(name="helios-smoke", output_root=str(group / "outputs/helios-smoke"), rounds=1)
         local["tracking"]["mode"] = "disabled"
@@ -137,7 +122,7 @@ done
 python scripts/helios/preflight.py --config "$CFG" --local "$LOCAL" --method ours --split dev --gpus "$RSI_GPU_COUNT" --cpu-memory-mb 98304
 ```
 
-将 `--split` 换为当前阶段的 train、dev、test 或 all，并将内存值换成实际申请的 MiB。镜像源路径为 `$RSI_DATA/containers/tasks`。SWE-Gym、Verified 和 Endless Terminals 使用各自子目录中的 `task_id.sif`，Terminal-Bench 2.1 使用根目录中的规范化 `docker_image.sif`。Terminal 可沿用现有预检，配对 `terminalbench-0.8B.yaml` 与 `configs/local/helios-terminal-0.8B.yaml`，4B 同理。
+将 `--split` 换为当前阶段的 train、test 或 all，并将内存值换成实际申请的 MiB。每个阶段逐题检查。镜像源路径为 `$RSI_DATA/containers/tasks`；SWE-Gym、Verified、Endless Terminals 用各自子目录中的 task_id.sif，Terminal-Bench 2.1 用根目录中的规范化 docker_image.sif。预检遇到缺镜像或任务要求当前后端不支持的能力，应记录题目、期望文件、能力和错误。正式清单保持原样。
 
 ## 4. 实机验收
 
@@ -162,8 +147,6 @@ bash scripts/helios/submit.sh check --config "$CFG" --local "$SMOKE" -- \
 ```
 
 **H4 Harbor**。在登录节点已设置上述变量的 shell 中申请一个独立的 x86 交互 Step。已有获批 CPU 计算 shell 时可以直接使用。
-
-Terminal 的网络、挂载条件与原 verifier 验收见[共同说明](experiments.md#terminal-本地-sif-验收)。
 
 ```bash
 srun --partition=plgrid --account=plggdvps01-cpu --qos=normal \
@@ -203,7 +186,6 @@ bash scripts/helios/submit.sh run --config "$CFG" --local "$H5" --method ours
 ```bash
 # 设置已验证的 RSI_WALLTIME、RSI_GPU_COUNT、CPU/GPU 内存与 local 中的并行度后
 bash scripts/helios/submit.sh run --config "$CFG" --local "$LOCAL" --method ours
-bash scripts/helios/submit.sh run --config "$TERMINAL" --local configs/local/helios-terminal-0.8B.yaml --method ours
 squeue -u "$USER"
 # 复制提交输出中的实际编号
 read -rp 'Helios job ID: ' jid
