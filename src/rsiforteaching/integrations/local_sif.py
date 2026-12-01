@@ -1,4 +1,4 @@
-"""Run pinned Harbor Singularity trials against existing Helios task images."""
+"""Run pinned Harbor Singularity trials against local task images."""
 import os
 import re
 from pathlib import Path
@@ -14,7 +14,7 @@ def resolve_sif(environment_dir: Path, sif_root: Path, docker_image: str | None)
     dataset = task.parent.name
     if environment_dir.name != "environment" or not task.name or task.name in (".", ".."):
         raise ValueError(f"Expected <dataset>/<task>/environment, got {environment_dir}")
-    if dataset in ("swegym", "swebench-verified", "termigen"):
+    if dataset in ("swegym", "swebench-verified", "endless-terminals"):
         path = sif_root / dataset / (task.name + ".sif")
     elif dataset == "terminal-bench-2.1":
         # Existing builder convention supports names (with optional repository and tag).

@@ -1,12 +1,15 @@
 """Select fixed V1 splits from upstream metadata and materialize the committed lists."""
+import hashlib
+import json
 import os
 import random
-import re
 import shutil
 import subprocess
 import sys
-from collections import Counter, defaultdict
-from pathlib import Path
+import tarfile
+from collections import defaultdict
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 
 
 def quotas(sizes, total):
@@ -39,25 +42,122 @@ def select_swe(records, excluded, counts, seed):
     return train, dev
 
 
-def family(name):
-    return re.sub(r"_(easy|medium|hard)$", "", name)
+def verify_file(path, expected):
+    with path.open("rb") as stream:
+        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+    if actual != expected:
+        raise ValueError(f"SHA256 mismatch for {path}: expected {expected}, got {actual}")
 
 
-def select_terminal(names, topics, counts, seed):
-    variants = defaultdict(list)
-    for name in names:
-        group = family(name)
-        if group.partition("_")[0] in topics:
-            variants[group].append(name)
-    rng = random.Random(seed)
-    groups = sorted(variants)
-    rng.shuffle(groups)
+def endless_release(refs, source):
+    release = refs / "endless-terminals-1k"
+    marker = release / "REVISION"
+    revision = source["revision"]
+    if marker.exists() and marker.read_text().strip() != revision:
+        raise ValueError(f"Unexpected revision in {marker}, expected {revision}")
+    files = ["README.md", "dataset_manifest.json", "manifests/compatible.jsonl", "tasks.tar.zst"]
+    missing = [name for name in [*files, "SHA256SUMS"] if not (release / name).is_file()]
+    if missing:
+        from huggingface_hub import snapshot_download
+        snapshot_download(repo_id=source["dataset"], repo_type="dataset", revision=revision,
+                          local_dir=release, allow_patterns=missing)
+    # Git blob ID published by the pinned release for its SHA256SUMS.
+    checksums = (release / "SHA256SUMS").read_bytes()
+    if hashlib.sha1(f"blob {len(checksums)}\0".encode() + checksums).hexdigest() != "3ea0fba444794d50d3bf9348db2d493ce6cebc90":
+        raise ValueError(f"Unexpected SHA256SUMS in {release}")
+    hashes = dict(line.split(maxsplit=1)[::-1] for line in checksums.decode().splitlines())
+    for name in files:
+        verify_file(release / name, hashes[name])
+    if not marker.exists():
+        marker.write_text(revision + "\n", encoding="ascii")
+    return release
+
+
+def endless_records(manifest):
+    records = {}
+    required = {"instruction.md", "task.toml", "environment/container.def", "tests/test.sh", "solution/solve.sh"}
+    for line in manifest.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        name = row["task_id"]
+        if (not name or any(ch in name for ch in "/\\:") or name in (".", "..")
+                or name in records or row["path"] != f"tasks/{name}"):
+            raise ValueError(f"Unexpected or repeated task: {name}")
+        files = {f["path"]: f["sha256"] for f in row["files"]}
+        if len(files) != len(row["files"]) or not required <= files.keys():
+            raise ValueError(f"Incomplete or duplicate file inventory for {name}")
+        for path in files:
+            if "\\" in path or ":" in path or any(part in ("", ".", "..") for part in path.split("/")):
+                raise ValueError(f"Unsafe file path for {name}: {path}")
+        records[name] = row
+    return records
+
+
+def select_terminal(records, excluded, counts, seed):
+    candidates = []
+    seen = set()
+    for name, row in sorted(records.items()):
+        if row["execution_lane"] != "strict_isolated":
+            continue
+        digest = next(f["sha256"] for f in row["files"] if f["path"] == "instruction.md")
+        if digest not in seen:
+            candidates.append(name)
+            seen.add(digest)
+    if excluded - set(candidates):
+        raise ValueError(f"Unknown excluded candidates: {sorted(excluded - set(candidates))}")
+    random.Random(seed).shuffle(candidates)
     size = counts["train"] + counts["dev"]
-    if len(groups) < size:
-        raise ValueError(f"Only {len(groups)} eligible TermiGen families for {size} tasks")
-    picked = [rng.choice(sorted(variants[group])) for group in groups[:size]]
-    print(f"TermiGen: {size} distinct families from {len(groups)} engineering families")
+    picked = [name for name in candidates if name not in excluded][:size]
+    if len(picked) != size:
+        raise ValueError(f"Only {len(picked)} eligible tasks for {size} slots")
     return picked[:counts["train"]], picked[counts["train"]:]
+
+
+def prepare_endless(release, records, ids, output):
+    def verify(task):
+        if task.is_symlink():
+            raise ValueError(f"Unexpected task symlink: {task}")
+        files = {f["path"]: f["sha256"] for f in records[task.name]["files"]}
+        for path in task.rglob("*"):
+            relative = path.relative_to(task).as_posix()
+            if path.is_symlink() or (not path.is_dir() and relative not in files):
+                raise ValueError(f"Unexpected file in cached task: {path}")
+        for path, digest in files.items():
+            verify_file(task / path, digest)
+
+    missing = set()
+    for name in ids:
+        if name not in records or records[name]["execution_lane"] != "strict_isolated":
+            raise ValueError(f"Task outside the strict release: {name}")
+        target = output / name
+        if target.exists() or target.is_symlink():
+            verify(target)
+        else:
+            missing.add(name)
+    if not missing:
+        return
+    import pyarrow as pa
+
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output, prefix=".prepare-") as tmp:
+        with pa.OSFile(str(release / "tasks.tar.zst"), "r") as raw, pa.CompressedInputStream(raw, "zstd") as stream:
+            with tarfile.open(fileobj=stream, mode="r|") as archive:
+                for member in archive:
+                    path = PurePosixPath(member.name)
+                    if (not path.parts or path.parts[0] != "tasks" or ".." in path.parts
+                            or "\\" in member.name or ":" in member.name or not (member.isfile() or member.isdir())):
+                        raise ValueError(f"Unsafe archive entry: {member.name}")
+                    if len(path.parts) > 1 and path.parts[1] in missing:
+                        archive.extract(member, tmp, filter="data")
+        for name in sorted(missing):
+            verify(Path(tmp) / "tasks" / name)
+        for name in sorted(missing):
+            task = Path(tmp) / "tasks" / name
+            try:
+                task.rename(output / name)
+            except OSError:
+                if not (output / name).is_dir():
+                    raise
+                verify(output / name)
 
 
 def checkout(refs, source):
@@ -110,24 +210,33 @@ def swe_records(snapshot, split):
 def source_dirs(benchmark):
     if benchmark == "swebench":
         return {"train": "swegym", "dev": "swegym", "test": "swebench-verified"}
-    return {"train": "termigen", "dev": "termigen", "test": "terminal-bench-2.1"}
+    return {"train": "endless-terminals", "dev": "endless-terminals", "test": "terminal-bench-2.1"}
 
 
 def select(root, refs, benchmark, config):
     spec = config["benchmark"]
     data = spec["data"]
     source, test_source, counts = data["train_dev"], data["test"], data["counts"]
-    test = tree_names(refs, test_source)
     if benchmark == "swebench":
+        test = tree_names(refs, test_source)
         records = swe_records(swe_snapshot(root, source), source["split"])
         train, dev = select_swe(records, set(source["excluded_instance_ids"]), counts, config["seed"])
+        splits = {"train": train, "dev": dev, "test": test}
     else:
-        names = tree_names(refs, source)
-        train, dev = select_terminal(names, set(source["family_topics"]), counts, config["seed"])
-        test = sorted(set(test) - set(test_source["excluded_tasks"]))
+        manifest_ids(Path(spec["splits"]["test"]), root / "benchmark_data/tasks/terminal-bench-2.1", counts["test"])
+        if source["execution_lane"] != "strict_isolated":
+            raise ValueError("Endless V1 requires the strict_isolated release lane")
+        release = endless_release(refs, source)
+        records = endless_records(release / "manifests/compatible.jsonl")
+        if len(records) != 1000 or sum(row["execution_lane"] == "strict_isolated" for row in records.values()) != 975:
+            raise ValueError("Expected 1000 Endless tasks including 975 strict_isolated")
+        review = Path(spec["splits"]["train"]).with_name("endless-excluded.txt")
+        excluded = {line.split()[0] for line in review.read_text(encoding="utf-8").splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")}
+        train, dev = select_terminal(records, excluded, counts, config["seed"])
+        splits = {"train": train, "dev": dev}
     if set(train) & set(dev):
         raise ValueError("Overlapping train and dev lists")
-    splits = {"train": train, "dev": dev, "test": test}
     for split, ids in splits.items():
         if len(ids) != counts[split] or len(set(ids)) != len(ids):
             raise ValueError(f"Unexpected {benchmark} {split} count or duplicates: {len(ids)}")
@@ -194,6 +303,14 @@ def prepare(root, refs, benchmark, config):
     if benchmark == "swebench":
         prepare_swe(root, refs, data["train_dev"], ids, tasks / directories["train"])
     else:
-        copy_git_tasks(refs, data["train_dev"], ids, tasks / directories["train"])
-    copy_git_tasks(refs, data["test"], splits["test"], tasks / directories["test"])
+        release = endless_release(refs, data["train_dev"])
+        records = endless_records(release / "manifests/compatible.jsonl")
+        prepare_endless(release, records, ids, tasks / directories["train"])
+    test_output = tasks / directories["test"]
+    test_ids = splits["test"]
+    if benchmark == "terminalbench":
+        test_ids = [name for name in test_ids if not all((test_output / name / f).is_file()
+                    for f in ("task.toml", "instruction.md", "tests/test.sh"))]
+    if test_ids:
+        copy_git_tasks(refs, data["test"], test_ids, test_output)
     print(f"Prepared {benchmark}: " + ", ".join(f"{k}={len(v)}" for k, v in splits.items()))

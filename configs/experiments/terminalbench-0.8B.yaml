@@ -1,3 +1,4 @@
+name: v1-endless
 includes:
   - defaults.yaml
   - ../models/qwen3.5-0.8B.yaml

@@ -9,11 +9,11 @@
 
 ## V1 实验协议
 
-四个入口为 `swebench-0.8B.yaml`、`swebench-4B.yaml`、`terminalbench-0.8B.yaml` 和 `terminalbench-4B.yaml`，位于 `configs/experiments/`。新实验写入 `runs/v1/<benchmark>/<variant>/<method>`。比较结果应标明 RSIforTeaching 的自定义 Agent、预算和测试集；Terminal 使用普通工程任务子集。
+四个入口为 `swebench-0.8B.yaml`、`swebench-4B.yaml`、`terminalbench-0.8B.yaml` 和 `terminalbench-4B.yaml`，位于 `configs/experiments/`。默认 SWE 写入 `runs/v1/<benchmark>/<variant>/<method>`，Terminal 写入 `runs/v1-endless/<benchmark>/<variant>/<method>`。比较结果应标明 RSIforTeaching 的自定义 Agent、预算和测试集；Terminal 使用普通工程任务子集。
 
 | 设置 | V1 |
 |---|---|
-| 数据 | SWE-Gym train/dev 256/64，SWE-bench Verified test 500。TermiGen 工程 family train/dev 256/64，Terminal-Bench 2.1 工程子集 test 73。划分 seed 42 |
+| 数据 | SWE-Gym train/dev 256/64，SWE-bench Verified test 500。Endless Terminals 工程任务 train/dev 256/64，Terminal-Bench 2.1 工程子集 test 73。划分 seed 42 |
 | 轮次与评估 | 3 轮，每轮每个 train 任务一次新 rollout。dev 参与 Teacher 学习反馈，test 仅独立评估最终 Student，每题一次。Base 直接评估初始模型 |
 | 执行预算 | 教学与独立评估并发均为 4，每题最多 64 个响应步骤，单命令 120 秒。教学与评估的 Agent 时限分别为 7200 和 3600 秒 |
 | Student | 两种 Qwen3.5 均启用 thinking，清除历史 CoT。窗口 65536、输出上限 16384、HTTP 超时 600 秒。temperature 0.6、top_p 0.95、top_k 20、presence_penalty 0 |
@@ -26,7 +26,7 @@
 
 ### 数据准备与部署
 
-六份清单位于 `configs/splits/v1/`。SWE 按 repo 比例抽样，Terminal 按互斥工程 family 抽样。固定来源与生成规则见[清单说明](../configs/splits/v1/README.md)和[上游记录](references.md)。
+六份清单位于 `configs/splits/v1/`。SWE 按 repo 比例抽样，Terminal 从固定发布版的 strict lane 按 seed 42 打乱后筛选。固定来源与生成规则见[清单说明](../configs/splits/v1/README.md)和[上游记录](references.md)。
 
 在数据准备环境安装 `.[data]` 或 README 中的完整 extra。部署使用 `prepare`，它按已提交的清单将选中的任务写入共享项目的 `benchmark_data/tasks/`。复现选题时才运行 `python scripts/setup/prepare_v1_data.py select --benchmark all`。两个动作均支持单一领域和 `--references DIR`。
 
@@ -60,6 +60,169 @@ PY
 ```
 
 检查打印内容是否对应当前目标及目标结束标记。该 token 级检查、真实模型服务、容器、训练、重载和 benchmark 均需在部署环境运行。示例 seed、预算、参数及工具选择尚未通过效果实验验证。
+
+### Orion Terminal 数据与镜像
+
+在 Orion 的 `main` checkout 运行下列命令。先确认 `benchmark_data` 的现有共享路径和 Terminal-Bench 2.1 的旧镜像位置。工作流复用原来的 Python 和 GPU 启动方式。
+
+```bash
+ROOT=/scratch/prjsnnn0000269/Students/shuming/cjk
+EXT=/scratch/prjsnnn0000269/Students/shuming/storage_ext/cjk
+export REPO="$ROOT/code/RSIforTeaching" DATA_ENV="$ROOT/envs/rsi-data" REFS="$ROOT/references"
+export SIF_ROOT="$EXT/containers/RSIforTeaching/tasks"
+export BASE="$EXT/containers/RSIforTeaching/base/ubuntu_22.04.sif"
+export LOGS="$ROOT/logs/endless-orion"
+cd "$REPO"
+git status --short
+git switch main
+git pull --ff-only origin main
+test -e benchmark_data && realpath benchmark_data
+mkdir -p "$LOGS"
+# 沿用本机已批准的 CPU 分区和模块。ioqueue 为已有部署示例。
+module load python/3.12.5-amd
+cpu=(--partition=ioqueue --nodes=1 --ntasks=1 --cpus-per-task=2 --mem=8G)
+```
+
+以下三步适用于两个集群。Helios 先按其部署文档设置目录和 Slurm 资源。数据任务通过 `PYTHONPATH` 显式加载当前 checkout，复用 `$REFS/endless-terminals-1k` 和已有完整任务。
+
+```bash
+prep=$(sbatch --parsable "${cpu[@]}" --time=02:00:00 --job-name=endless-prepare \
+  --output="$LOGS/%x-%j.log" \
+  --wrap='cd "$REPO" && export PYTHONPATH="$REPO/src" &&
+          "$DATA_ENV/bin/python" -c "import rsiforteaching; print(rsiforteaching.__file__)" &&
+          "$DATA_ENV/bin/python" scripts/setup/prepare_v1_data.py prepare --benchmark terminalbench --references "$REFS"')
+deps=("${prep%%;*}")
+```
+
+优先复用经来源核验的 x86 Ubuntu 22.04 基础 SIF。Helios 已提交的基础镜像作业若仍在运行，将其 ID 追加到 `deps`。仅需重新拉取时执行以下代码，`BASE_REF` 可指向已确认的 amd64 OCI digest。作业将实际可查询的 digest、拉取来源和基座文件哈希写入日志。
+
+```bash
+export BASE_REF="${BASE_REF:-docker://ubuntu:22.04}"
+if [[ ! -s "$BASE" ]]; then
+  basejob=$(sbatch --parsable "${cpu[@]}" --time=01:00:00 --job-name=endless-base \
+    --output="$LOGS/%x-%j.log" \
+    --wrap='set -eu
+      test "$(uname -m)" = x86_64
+      mkdir -p "$(dirname "$BASE")"
+      part="$BASE.$SLURM_JOB_ID.tmp.sif"
+      trap "rm -f -- \"$part\"" EXIT
+      if [ ! -s "$BASE" ]; then
+        if command -v skopeo >/dev/null; then
+          digest=$(skopeo inspect --override-arch amd64 --format "{{.Digest}}" "$BASE_REF") || digest=
+          if [ -n "$digest" ]; then
+            BASE_REF="docker://ubuntu@$digest"
+          fi
+        fi
+        echo "Pulling $BASE_REF"
+        apptainer pull "$part" "$BASE_REF"
+        apptainer sif list "$part"
+        mv -nT -- "$part" "$BASE"
+      fi
+      sha256sum "$BASE"')
+  deps+=("${basejob%%;*}")
+fi
+dependency=$(IFS=:; echo "${deps[*]}")
+sample=$(sbatch --parsable "${cpu[@]}" --time=02:00:00 --job-name=endless-sample \
+  --dependency="afterok:$dependency" --output="$LOGS/%x-%j.log" \
+  --wrap='bash "$REPO/scripts/setup/build_endless_sif.sh" "$BASE" "$SIF_ROOT" 0 2')
+squeue -j "${sample%%;*}"
+sacct -j "${sample%%;*}" --format=JobID,State,ExitCode,Elapsed
+tail -n 80 "$LOGS/endless-sample-${sample%%;*}.log"
+```
+
+在已分配的 x86 CPU 节点完成下文的代表任务 Harbor 验收后，提交 32 个分片，每片 10 题，同时最多运行 16 个。保留已经完成的镜像和原有 Apptainer 缓存。失败分片按同一参数重提，脚本按题复用通过格式检查的镜像。
+
+```bash
+array=$(sbatch --parsable "${cpu[@]}" --time=04:00:00 --job-name=endless-build \
+  --array=0-31%16 --output="$LOGS/%x-%A_%a.log" \
+  --wrap='bash "$REPO/scripts/setup/build_endless_sif.sh" "$BASE" "$SIF_ROOT" "$((SLURM_ARRAY_TASK_ID * 10))" 10')
+squeue -j "${array%%;*}"
+sacct -j "${array%%;*}" --format=JobID,State,ExitCode,Elapsed
+# 按固定清单中的镜像计算进度
+awk -F/ '{print $NF}' configs/splits/v1/terminalbench/{train,dev}.txt |
+  while read -r id; do
+    if [[ -s "$SIF_ROOT/endless-terminals/$id.sif" ]]; then printf '%s\n' "$id"; fi
+  done | wc -l
+```
+
+选中的原生 definitions 在构建时使用本地 `ubuntu_22.04.sif`，并可能通过站点批准的渠道安装公开依赖。选中 definitions 中两个 `%files` 段没有拷贝条目。原始定义保留，Jupiter 的 aarch64 wheel 只作溯源。已知 Helios fakeroot mode 4 可能在更新容器内 `/etc/group` 时失败。记录任务 ID、实际日志与 fakeroot 模式后，可改用站点批准的 x86 builder 构建同一任务。
+
+### Terminal 本地 SIF 验收
+
+已固定的 Harbor Singularity 后端使用共享主机网络和 localhost 控制服务。Endless 的 `strict_isolated` 是发布方的隔离标签。运行前请在两站核对站点政策、任务网络契约、主机网络可见性和文件系统挂载。无法满足时，该站暂停 Agent 验收及正式运行。验证环境只使用最小任务挂载，保护 HOME、GROUP、SCRATCH、参考解法和凭据。Harbor bootstrap 可能在线尝试安装依赖。受限环境由站点批准的构建环节预置 x86 依赖及控制服务所需的 Python 包，再做实机核对。
+
+Orion 的两种模型尺寸分别复制对应的机器 local YAML，例如 `configs/local/orion-terminal-0.8B.yaml` 和 `configs/local/orion-terminal-4B.yaml`。保留原工作流的模型、并行和路径配置，合并以下覆盖项。原 Terminal-Bench 2.1 镜像应按 `docker_image` 中的 `/` 和 `:` 换成 `_`，无 tag 加 `:latest`，放在 `SIF_ROOT` 根目录或由其中的明确软链接指向现有 SIF。
+
+```yaml
+name: v1-endless-orion
+benchmark:
+  environment:
+    type: null
+    import_path: rsiforteaching.integrations.local_sif:LocalSIFEnvironment
+    kwargs:
+      sif_root: /scratch/prjsnnn0000269/Students/shuming/storage_ext/cjk/containers/RSIforTeaching/tasks
+```
+
+在 Orion 获批的 CPU 分配、工作流 Python 环境内，确认 Harbor 的 `singularity` 命令可用。使用刚建好的两题运行独立的 Oracle → Nop，对每题分别检查 1 和 0。Oracle 能写入任务状态并获得 1，随后以全新 trial 运行的 Nop 应获得 0。输出保存在独立验收目录。
+
+```bash
+command -v singularity
+VERIFY=$(mktemp -d "$LOGS/harbor.XXXXXXXX")
+head -n 2 configs/splits/v1/terminalbench/train.txt |
+while read -r rel; do
+  task=$(realpath "configs/splits/v1/terminalbench/$rel")
+  for agent in oracle nop; do
+    out="$VERIFY/${task##*/}/$agent"
+    mkdir -p "$out"
+    harbor run --path "$task" --agent "$agent" --max-retries 0 \
+      --env rsiforteaching.integrations.local_sif:LocalSIFEnvironment \
+      --ek "sif_root=$SIF_ROOT" --no-force-build --jobs-dir "$out" || exit
+    python - "$out" "$agent" <<'PY' || exit
+from pathlib import Path
+import sys
+from harbor.models.trial.result import TrialResult
+paths = list(Path(sys.argv[1]).glob("*/*/result.json"))
+assert len(paths) == 1, paths
+result = TrialResult.model_validate_json(paths[0].read_bytes())
+assert result.reward_valid and not result.recorded_exceptions(), paths[0]
+assert result.verifier_result.rewards.get("reward") == int(sys.argv[2] == "oracle"), paths[0]
+print(paths[0], result.verifier_result.rewards)
+PY
+  done
+done
+```
+
+全部镜像构建后，在同一个工作流环境检查三份清单。脚本会打印每个缺失镜像或无法解析的任务并以失败退出。检查通过且实际环境符合上述条件后，从原有 GPU 作业按所需方法运行。
+
+```bash
+CFG=configs/experiments/terminalbench-0.8B.yaml
+LOCAL=configs/local/orion-terminal-0.8B.yaml
+python - "$CFG" "$LOCAL" <<'PY'
+from pathlib import Path
+import sys
+from harbor.models.task.config import TaskConfig
+from rsiforteaching.config import load_config
+from rsiforteaching.integrations.harbor import task_paths
+from rsiforteaching.integrations.local_sif import resolve_sif
+bench = load_config(sys.argv[1], local=sys.argv[2])["benchmark"]
+sif_root = Path(bench["environment"]["kwargs"]["sif_root"])
+errors = []
+for split in ("train", "dev", "test"):
+    tasks = task_paths(bench, split)
+    assert len(tasks) == bench["data"]["counts"][split], split
+    for task in tasks:
+        try:
+            spec = TaskConfig.model_validate_toml((task / "task.toml").read_text())
+            resolve_sif(task / "environment", sif_root, spec.environment.docker_image)
+        except (ValueError, OSError) as error:
+            errors.append(f"{task.name}: {error}")
+if errors:
+    sys.exit("\n".join(errors))
+print("Terminal SIF paths verified: 256/64/73")
+PY
+bash scripts/hpc/run.sh "$CFG" "$LOCAL" --method ours
+```
+
 
 ## 按轮汇总与 SwanLab
 

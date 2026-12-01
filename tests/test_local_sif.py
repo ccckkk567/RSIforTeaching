@@ -17,7 +17,7 @@ class LocalSIFTests(unittest.TestCase):
             for dataset, image, relpath in (
                 ("swegym", None, "swegym/T.sif"),
                 ("swebench-verified", "irrelevant", "swebench-verified/T.sif"),
-                ("termigen", None, "termigen/T.sif"),
+                ("endless-terminals", None, "endless-terminals/T.sif"),
                 ("terminal-bench-2.1", "repo/base", "repo_base_latest.sif"),
                 ("terminal-bench-2.1", "repo/base:2", "repo_base_2.sif"),
             ):
@@ -32,9 +32,9 @@ class LocalSIFTests(unittest.TestCase):
                         resolve_sif(task_env, images, image)
                     target.write_bytes(b"fixture")
                     self.assertEqual(resolve_sif(task_env, images, image), target)
-            (images / "termigen/T.tmp.sif").write_bytes(b"partial")
+            (images / "endless-terminals/T.tmp.sif").write_bytes(b"partial")
             with self.assertRaises(FileNotFoundError):
-                resolve_sif(root / "termigen/T.tmp/environment", images, None)
+                resolve_sif(root / "endless-terminals/T.tmp/environment", images, None)
             for environment, base, image in (
                 ("unknown/T/environment", images, None), ("swegym/T/tests", images, None),
                 ("swegym/T/environment", Path("images"), None),

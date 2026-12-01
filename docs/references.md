@@ -23,7 +23,7 @@ Harbor 0.27.0 源码与 Python extra 使用同一提交。真实 END 事件有 e
 |---|---|---|
 | SWE train/dev | [SWE-Gym Full](https://huggingface.co/datasets/SWE-Gym/SWE-Gym/tree/bb94ed9e39bbeb96a7fcbfb533b80f25a7fd59cb) | train Parquet 中的 repo 和 instance_id |
 | SWE test | [Verified 快照](https://github.com/harbor-framework/harbor-datasets/tree/86723674f04e4209ac479d0fb75d9d9f44b4377e/datasets/swebench-verified) | Harbor 的 swebench adapter metadata 指向的 500 个目录 |
-| Terminal train/dev | [TermiGen](https://github.com/ucsb-mlsec/terminal-bench-env/tree/03bddac74ada2fa344df0e93b4a3ace2034294d1/environments_harbor) | 固定目录树中的工程主题及 family |
+| Terminal train/dev | [Endless Terminals 1K](https://huggingface.co/datasets/laion/endless-terminals-rootless-apptainer/tree/7cb408d5c17c1424a5a0d5797b752e134cafdc8f) | compatible manifest、SHA256SUMS 和原生 Harbor 任务 archive |
 | Terminal test | [Terminal-Bench 2.1](https://github.com/harbor-framework/terminal-bench-2-1/tree/12b7565679ce5006230b820666353673a133db93/tasks) | 固定快照 89 题中的 73 道工程任务 |
 
 Harbor 的 `adapters/swegym/adapter.py` 接受本地 dataset 路径，`generate_many` 返回成功路径与失败原因。`utils.py` 使用 swebench constants 和 Python test directives，数据 extra 固定到具备这些接口的 swebench 4.1.0。AgentConfig 的 `override_timeout_sec` 优先于任务文件的 Agent 时限。slime 的 rollout manager 按完整 batch 计算每 epoch 的 rollout 数，Megatron scheduler 使用推导的训练长度。Tinker cookbook 选取 renderer/tokenizer 时处理模型 ID 后缀。

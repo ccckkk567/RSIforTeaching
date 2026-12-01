@@ -106,7 +106,7 @@ def reporting(root, config):
         for part in ("train_dev", "test"):
             if part in data:
                 metadata["benchmark_data"][part] = {k: data[part][k] for k in (
-                    "dataset", "repository", "revision", "adapter_revision", "split", "path") if k in data[part]}
+                    "dataset", "repository", "revision", "adapter_revision", "split", "path", "execution_lane") if k in data[part]}
     for group, keys in {
         "training": ("micro_batch_size", "optimizer", "lr_decay_style", "min_lr", "lr_warmup_fraction",
                      "weight_decay", "adam_beta1", "adam_beta2", "clip_grad", "attention_dropout", "hidden_dropout", "bf16"),
