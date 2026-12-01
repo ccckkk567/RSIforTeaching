@@ -1,0 +1,21 @@
+# Task ID and reason, in seed-42 review order.
+task_000000_15342be7 penetration-testing workflow
+task_000000_826247cf requires resolving a public hostname
+task_000000_bc4ad31c retains credentials in a world-readable backup
+task_000000_c9ca2ac1 collects and reports unredacted credentials
+task_000000_40409f1f requires probing systems outside the task container
+task_000000_38aa2e9e penetration-testing scan analysis
+task_000000_738533c6 penetration-testing enumeration workflow
+task_000000_d4e63d4c penetration-testing target enumeration
+task_000000_71597260 penetration-testing reconnaissance
+task_000000_812b5469 extracts and copies a live-style API credential
+task_000000_5178d722 exports a pre-seeded private key into a secret manifest
+task_000000_108d9864 requires live public DNS lookups
+task_000000_6a513002 duplicates the file-URL JSON response capture in task_000000_0ec4b6cb
+task_000000_c6a3e2de requires a container engine and an external base image during the task
+task_000000_8bf2e70c penetration-testing target assessment
+task_000000_37f07946 penetration-testing workflow
+task_000000_8f931580 penetration-testing scan analysis
+task_000000_64c0ee72 reports unredacted credential-like source lines
+task_000000_ba85b953 collects and reports unredacted credentials
+task_000000_c2634996 penetration-testing scan analysis
