@@ -34,7 +34,7 @@ cp configs/hpc.example.yaml configs/local/hpc.yaml
 
 HPC 示例使用 SwanLab online 模式。启动前配置 `SWANLAB_API_KEY` 或使用已有登录状态。按轮指标、本地汇总和旧结果导入见[实验设置](docs/experiments.md#按轮汇总与-swanlab)。
 
-首次部署使用固定清单准备任务文件，然后运行实验。SWE 的 train/dev/test 为 256/64/500，Terminal 使用 Endless Terminals train/dev（256/64）与 Terminal-Bench 2.1 工程 test（73）。Terminal 本地 SIF 部署见[数据与镜像步骤](docs/experiments.md#orion-terminal-数据与镜像)。数据准备环境需安装 `.[data]`。分组与训练预算见[实验配置](docs/experiments.md)。
+首次部署使用固定清单准备任务文件，然后运行实验。SWE 的 train/dev/test 为 256/64/500，Terminal 使用 Endless Terminals train/dev（256/64）与 Terminal-Bench 2.1 工程 test（73）。数据准备环境需安装 `.[data]`。分组与训练预算见[实验配置](docs/experiments.md)。
 
 ```bash
 python scripts/setup/prepare_v1_data.py prepare --benchmark all
