@@ -60,7 +60,9 @@ class RSIHarborAgent(BaseAgent):
             return selected
         limits = config["teaching" if self.phase == "teaching" else "evaluation"]
         await run_rollout(history, config["student"], state["student"], limits, environment,
-                          choose_step, Trajectory(directory))
+                          choose_step, Trajectory(directory),
+                          format_corrections=config["interaction"].get("format_corrections", 0),
+                          tool_output_chars=config["interaction"].get("tool_output_chars", 10000))
         context.metadata = read(directory / "agent.json")
 
 
@@ -133,6 +135,11 @@ async def run_job(root, config, phase, round_no, learning=None):
         task = read(directory / "task.json") if (directory / "task.json").exists() else {}
         agent = read(directory / "agent.json") if (directory / "agent.json").exists() else {}
         success, status = verdict(trial, config["benchmark"])
+        if agent.get("stop") in ("environment_error", "runtime_error") or (
+            agent.get("stop") == "cancelled"
+            and any(e.exception_type == "CancelledError" for e in event.result.recorded_exceptions())
+        ):
+            success, status = None, "infrastructure_error"
         report = {"id": str(event.trial_id), "task": event.task_name, "trial": event.trial_name,
                   "task_path": str(event.config.task.path.resolve()),
                   "phase": phase, "round": round_no, "directory": str(directory),

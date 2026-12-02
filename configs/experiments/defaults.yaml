@@ -44,6 +44,8 @@ teaching:
   command_timeout_sec: 120
 
 interaction:
+  format_corrections: 1
+  tool_output_chars: 10000
   pre_prompt: teaching.md
   post_prompt: teaching.md
 

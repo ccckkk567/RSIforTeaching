@@ -10,8 +10,6 @@ class Record(BaseModel):
 
 class Command(Record):
     command: str = Field(min_length=1)
-    cwd: str | None = None
-    timeout_sec: int | None = Field(None, gt=0)
 
 
 class ToolCall(Record):
@@ -64,11 +62,15 @@ class Request(Record):
         return {"messages": payload["messages"], "tools": payload["tools"], **payload["generation"]}
 
 
+IssueKind = Literal["format", "generation_limit", "context_limit"]
+
+
 class Reply(Record):
     response: Response | None = None
     finish_reason: str | None = None
     usage: dict = Field(default_factory=dict)
     issue: str | None = None
+    issue_kind: IssueKind | None = None
     raw: dict | str | None = None
 
 
@@ -77,4 +79,5 @@ class Selection(Record):
     accepted: Response | None = None
     proposal: Reply | None = None
     issue: str | None = None
+    issue_kind: IssueKind | None = None
     private: dict = Field(default_factory=dict)

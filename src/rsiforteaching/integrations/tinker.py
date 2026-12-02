@@ -18,7 +18,7 @@ def backend(model, renderer_name):
     return tinker.ServiceClient().create_sampling_client(base_model=model).result(), renderer
 
 
-async def generate(config, messages, tools=()):
+def prepare_request(config, messages, tools):
     from tinker import types
     from tinker_cookbook.renderers.base import ToolCall
 
@@ -38,18 +38,27 @@ async def generate(config, messages, tools=()):
         chat.append(item)
     prompt = renderer.build_generation_prompt(chat)
     params = types.SamplingParams(**config["sampling"], stop=renderer.get_stop_sequences())
+    return client, renderer, prompt, params
+
+
+async def generate(config, messages, tools=()):
     start = time.monotonic()
-    raw, finish, usage = None, None, {}
     try:
+        client, renderer, prompt, params = prepare_request(config, messages, tools)
         context = config.get("context_length")
         if context is not None:
             requested = prompt.length + config["sampling"]["max_tokens"]
             if requested > context:
-                return Reply(issue=f"Teacher context budget exceeded: {requested} > {context}")
+                return Reply(issue=f"Teacher context budget exceeded: {requested} > {context}", issue_kind="context_limit")
         sample = await client.sample(prompt=prompt, num_samples=1, sampling_params=params)
         seq = sample.sequences[0]
-        usage = {"prompt_tokens": prompt.length, "completion_tokens": len(seq.tokens)}
-        parsed, termination = renderer.parse_response(seq.tokens)
+        tokens, stop_reason = seq.tokens, seq.stop_reason
+        usage = {"prompt_tokens": prompt.length, "completion_tokens": len(tokens), "seconds": time.monotonic() - start}
+    except Exception as error:
+        raise RuntimeError(f"Teacher sampling failed: {error}") from error
+    raw, finish = None, None
+    try:
+        parsed, termination = renderer.parse_response(tokens)
         finish = termination.value
         parts = parsed["content"]
         if isinstance(parts, str):
@@ -59,11 +68,10 @@ async def generate(config, messages, tools=()):
             call["id"] = call.get("id") or uuid4().hex
         raw = {"content": "".join(p["text"] for p in parts if p["type"] == "text"),
                "reasoning_content": "".join(p["thinking"] for p in parts if p["type"] == "thinking"),
-               "tool_calls": calls, "sample_stop": str(seq.stop_reason)}
-        if not termination.is_clean or str(seq.stop_reason) == "length" or parsed.get("unparsed_tool_calls"):
-            raise ValueError(f"Incomplete Kimi output: {finish}, {seq.stop_reason}")
-        return Reply(response=parse_message(raw), raw=raw, finish_reason=finish,
-                     usage={**usage, "seconds": time.monotonic() - start})
-    except Exception as error:
-        return Reply(issue=f"{type(error).__name__}: {error}", raw=raw, finish_reason=finish,
-                     usage={**usage, "seconds": time.monotonic() - start})
+               "tool_calls": calls, "sample_stop": str(stop_reason)}
+        if not termination.is_clean or stop_reason == "length" or parsed.get("unparsed_tool_calls"):
+            raise ValueError(f"Incomplete Kimi output: {finish}, {stop_reason}")
+        return Reply(response=parse_message(raw), raw=raw, finish_reason=finish, usage=usage)
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError) as error:
+        return Reply(issue=str(error), issue_kind="generation_limit" if stop_reason == "length" else "format",
+                     raw=raw, finish_reason=finish or str(stop_reason), usage=usage)

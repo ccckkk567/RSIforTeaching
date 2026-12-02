@@ -13,9 +13,10 @@
 
 | 设置 | V1 |
 |---|---|
-| 数据 | SWE-Gym train/dev 256/64，SWE-bench Verified test 500。Endless Terminals 工程任务 train/dev 256/64，Terminal-Bench 2.1 工程子集 test 73。划分 seed 42 |
+| 数据 | Harbor-adapted SWE-Gym train/dev 256/64，SWE-bench Verified test 500。Endless Terminals strict_isolated train/dev 256/64，Terminal-Bench 2.1 工程子集 test 73。划分 seed 42 |
 | 轮次与评估 | 3 轮，每轮每个 train 任务一次新 rollout。dev 参与 Teacher 学习反馈，test 仅独立评估最终 Student，每题一次。Base 直接评估初始模型 |
 | 执行预算 | 教学与独立评估并发均为 4，每题最多 64 个响应步骤，单命令 120 秒。教学与评估的 Agent 时限分别为 7200 和 3600 秒 |
+| 可见历史 | 每条 rollout 内 Student 可用一次正常决策步骤纠正格式。每次命令的 stdout、stderr 分别保留最多 10000 个正文字符，超限时展示首尾。后续推理、反思和 SFT 使用同一可见观察 |
 | Student | 两种 Qwen3.5 均启用 thinking，清除历史 CoT。窗口 65536、输出上限 16384、HTTP 超时 600 秒。temperature 0.6、top_p 0.95、top_k 20、presence_penalty 0 |
 | Teacher | Kimi-K3.1-Pro 256K，窗口 262144、输出上限 16384，temperature 0.5、top_p 0.95。按 renderer 的实际输入 token 数预留输出空间，超限记 issue |
 | 学习 | 每条教学轨迹完成后反思，并发 2。累计 16 次已完成的 reflection 触发异步演化，轮末处理余量。历史预算 10000 字符，允许一次格式修正 |
