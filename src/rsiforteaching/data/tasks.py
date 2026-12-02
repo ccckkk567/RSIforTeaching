@@ -248,13 +248,27 @@ def copy_git_tasks(refs, source, ids, output, *, replace=False):
     directory = checkout(refs, source)
     paths = [source["path"] + "/" + name for name in ids]
     if replace:
+        git = ["git", "-C", str(directory)]
+        revision = source["revision"]
+        objects = subprocess.check_output([*git, "rev-list", "--objects", "--no-object-names",
+                                           "--missing=print", revision, "--", *paths], text=True)
+        missing = sorted(line[1:] for line in objects.splitlines() if line.startswith("?"))
+        if missing:
+            # Fetch the selected blobs together before archive reads their contents.
+            print(f"Fetching {len(missing)} missing Git objects for {len(paths)} tasks", flush=True)
+            subprocess.run([*git, "-c", "fetch.negotiationAlgorithm=noop", "fetch",
+                            "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
+                            "--filter=blob:none", "--progress", "origin", "--stdin"],
+                           input="\n".join(missing) + "\n", text=True, check=True)
         output.mkdir(parents=True, exist_ok=True)
         output = output.resolve()
         with TemporaryDirectory(dir=output) as temp:
             staging = Path(temp)
             archive = staging / "tasks.tar"
-            subprocess.run(["git", "-C", str(directory), "archive", "--format=tar",
-                            "--output", str(archive), source["revision"], "--", *paths], check=True)
+            print(f"Archiving {len(paths)} tasks from {revision[:12]}", flush=True)
+            subprocess.run([*git, "archive", "--format=tar", "--output", str(archive),
+                            revision, "--", *paths], check=True)
+            print(f"Extracting and replacing {len(paths)} tasks", flush=True)
             with tarfile.open(archive) as bundle:
                 bundle.extractall(staging, filter="data")
             for path in paths:
