@@ -1,6 +1,6 @@
 # Software Engineering Tasks
 
-Your task is to resolve the reported issue in the provided code repository.
+Your task is to resolve the reported issue in the repository at `/testbed`.
 
 Understand the problem and the expected behavior. Locate and inspect the relevant source code and tests to identify the cause of the issue.
 

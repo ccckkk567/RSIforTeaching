@@ -4,7 +4,7 @@ from functools import lru_cache
 from rsiforteaching.data.records import Command, Request
 
 TOOLS = [{"type": "function", "function": {"name": "execute",
-          "description": "Run a shell command inside this task environment. Set cwd explicitly when needed.",
+          "description": "Run a command in a fresh task shell. Use cd /path && command to change directory.",
           "parameters": Command.model_json_schema()}}]
 
 
@@ -32,6 +32,13 @@ def build_request(history, student):
 
 async def execute(environment, call, timeout):
     args = Command.model_validate(call.arguments)
-    result = await environment.exec(command=args.command, cwd=args.cwd,
-                                   timeout_sec=min(args.timeout_sec or timeout, timeout))
+    result = await environment.exec(command=args.command, timeout_sec=timeout)
     return {"stdout": result.stdout, "stderr": result.stderr, "return_code": result.return_code}
+
+
+def visible_output(text, limit):
+    if text is None or len(text) <= limit:
+        return text
+    head = limit // 2
+    tail_start = len(text) - (limit - head)
+    return f"{text[:head]}\n... [truncated {len(text) - limit} characters from the middle] ...\n{text[tail_start:]}"

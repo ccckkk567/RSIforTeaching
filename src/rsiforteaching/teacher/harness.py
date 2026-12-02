@@ -39,6 +39,7 @@ class Teacher:
         payload = json.dumps({"skills": self.view["skills"], "history": self.view["history"], **data}, ensure_ascii=False)
         limit = self.config["learning"].get("input_chars")
         if limit is not None and len(system) + len(payload) > limit:
+            record["issue_kind"] = "context_limit"
             raise ValueError(f"{purpose} input exceeds configured character budget")
         reply = await self.call(purpose, [{"role": "system", "content": system}, {"role": "user", "content": payload}])
         record.update(reply.model_dump())

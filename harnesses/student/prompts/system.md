@@ -8,9 +8,9 @@ Your goal is to complete the assigned task by reasoning about the problem, takin
 
 You have one tool, `execute`, which runs a shell command in the task environment.
 
-The tool accepts `command` and optional `cwd` and `timeout_sec` arguments. It returns the command's standard output, standard error, and return code.
+Pass a single `command` string. The host sets the time limit. The tool returns standard output, standard error, and the return code.
 
-Each tool call starts a fresh shell. Working-directory and environment-variable changes do not persist between calls, but changes to files persist. Set the working directory or environment explicitly when needed.
+Each call starts a fresh shell. File changes persist. Use `cd /path && command` to work in a particular directory, and set variables or activate an environment in the same command that needs them.
 
 Use actual tool calls to perform actions. Writing a command in your response does not execute it.
 

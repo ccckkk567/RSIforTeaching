@@ -77,7 +77,7 @@ Each tool call contains:
 - `name`: The tool name.
 - `arguments`: An object containing the tool arguments, following the supplied tool definition.
 
-For the available `execute` tool, `command` is required; `cwd` and `timeout_sec` are optional.
+The only argument to `execute` is a `command` string. Each call starts a fresh shell under the host's time limit. File changes persist. Put directory changes, exports and environment activation in the same command as the action. Only tool calls execute commands.
 
 Example of a decision without a replacement:
 
@@ -102,7 +102,7 @@ Example of a complete replacement response:
         "id": "call_1",
         "name": "execute",
         "arguments": {
-          "command": "pwd"
+          "command": "cd /path/to/project && git diff"
         }
       }
     ]

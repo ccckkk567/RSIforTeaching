@@ -32,7 +32,8 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
             await run_rollout(history, {"served_name": "test", "generation": {"max_tokens": 8},
                 "preserve_history_cot": False, "context_length": 100}, "test",
                 {"timeout_sec": 5, "max_steps": 4, "command_timeout_sec": 2}, environment,
-                lambda req: choose("ours", req, student, teacher), Trajectory(root), lambda *args: 4)
+                lambda req: choose("ours", req, student, teacher), Trajectory(root), lambda *args: 4,
+                format_corrections=1, tool_output_chars=10000)
             self.assertEqual(read(root / "agent.json")["stop"], "normal_final")
             self.assertEqual(student.generate.await_count, 2)
             self.assertEqual([c.kwargs["command"] for c in environment.exec.await_args_list], ["echo 1", "echo 2", "echo 4"])
