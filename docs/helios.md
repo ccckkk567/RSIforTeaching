@@ -156,30 +156,10 @@ bash scripts/helios/submit.sh check --config "$CFG" --local "$SMOKE" -- \
 bash scripts/helios/submit.sh run --config "$CFG" --local "$H5" --method ours
 ```
 
-## 5. 正式提交、状态与恢复
+## 5. 正式 SWE 批次
 
-两个 SWE Ours 实验沿用 `v1-helios-sandbox` 和上次保存的本地配置。首次恢复前，按 `scripts/helios/harbor-runtime-requirements.txt` 一次性下载通用 wheels，并将该文件以 `requirements.txt` 放在同一目录 `$RSI_GROUP/runtime-assets/harbor-wheelhouse`。先恢复 0.8B，观察正式 Agent 请求和 verifier 评分，再恢复 4B。旧 `v1-helios` 运行保留作故障诊断。
+本批使用 `formal-swegym-published-20261202-02`。先等使用同一任务目录的旧作业结束，再同步分支，在现有数据准备环境中按固定清单准备 SWE 任务。复用原始模型、现有 SIF 和离线 wheelhouse。第 1–4 节是初次部署或历史排错记录。
 
-每个 Sandbox 使用镜像内的 Python 离线安装控制服务，随后运行任务 setup hook 和 Harbor 原版服务。HOME 指向容器的 `/root`。允许公共网络的环境使用 CPU 节点的 resolver 配置，实际连通性取决于站点网络。
+0.8B 和 4B 分别使用 `configs/deployments/helios/formal-swebench-0.8B.yaml` 和 `configs/deployments/helios/formal-swebench-4B.yaml`，通过现有异构提交入口执行完整 `ours`。提交时显式设置正式作业时限。两个实验从各自的原始 HF 权重、seed Skills 和完整第 0 轮 Dev64 baseline 开始。旧实验目录保留作诊断记录。
 
-```bash
-# 设置已验证的 RSI_WALLTIME、RSI_GPU_COUNT、CPU/GPU 内存与 local 中的并行度后
-bash scripts/helios/submit.sh run --config "$CFG" --local "$LOCAL" --method ours
-squeue -u "$USER"
-# 复制提交输出中的实际编号
-read -rp 'Helios job ID: ' jid
-sacct -j "$jid" --format=JobID,JobName,Partition,State,ExitCode,Elapsed
-tail -f "$RSI_GROUP/logs/helios/$jid.out"
-```
-
-切换领域、尺寸时成对替换实验入口与模型 local YAML。每次 allocation 的 Step 记录和 CPU 临时目录位于 `$RSI_GROUP/logs/helios/attempts/`。对已完整落盘的阶段边界，保持同一配置后提交：
-
-```bash
-bash scripts/helios/submit.sh run --config "$CFG" --local "$LOCAL" --method ours --resume
-```
-
-同轮训练中断时，先确认该轮 `megatron/latest_checkpointed_iteration.txt`、对应 `iter_*` 和 `rollout/global_dataset_state_dict_<iteration>.pt` 一致，且 state 的 stage 为 train。
-
-教学抛错或协程取消时会等待已开始的反思和 batch，并保留原错误；只有教学正常返回才执行轮末 tail。Slurm 硬杀仍可能打断文件写入。恢复前核对 state、已完成 trial、reflection 的 experience_ids、Memory、Teacher 版本、计数和 checkpoint。已有结果继续按原 Harbor 规则处理。
-
-0.8B 的 Triton 推理服务已在集群启动。4B 推理、端到端评分、长序列 SFT 及并发 Sandbox 的节点临时空间用量仍待正式作业验证。
+每个 Sandbox 使用镜像内的 Python 离线安装 Harbor 控制服务，再运行任务的 setup hook 和 Harbor 原版服务。CPU 作业日志和各 GPU Step 记录位于现有 Helios 日志目录。
