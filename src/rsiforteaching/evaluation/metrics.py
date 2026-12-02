@@ -25,9 +25,24 @@ def verdict(result, benchmark):
     return None, "unknown_verifier_result"
 
 
+def require_valid_report(report):
+    if report["status"] not in ("passed", "failed") or report.get("task_success") is None:
+        raise ValueError(f"Invalid trial {report['task']} ({report['status']}). Start a new run.")
+
+
+def read_evaluation(path):
+    result = read(path)
+    counts = result["statuses"]
+    if counts.keys() - {"passed", "failed"} or result["total"] != sum(counts.values()) or not result["total"]:
+        raise ValueError(f"Invalid evaluation in {path}. Start a new run.")
+    return result
+
+
 def evaluation(reports, checkpoint):
     if not reports:
         raise ValueError("Empty evaluation")
+    for report in reports:
+        require_valid_report(report)
     statuses = Counter(r["status"] for r in reports)
     return {"student": checkpoint, "total": len(reports), "statuses": dict(statuses),
             "success_rate": statuses["passed"] / len(reports),
@@ -84,6 +99,8 @@ def summarize(root):
                     _count(ledger, "teacher.expert", item.get("expert"))
 
     for directory in (root / "rollouts").glob("*/"):
+        if (directory / "failure.json").exists():
+            continue
         result_path = directory / "result.json"
         result = read(result_path) if result_path.exists() else {}
         entry = None
@@ -122,6 +139,8 @@ def summarize(root):
             bucket(report["round"])["student_performance"][split] = {
                 **brief, "invalid": invalid, "metrics_path": str(path)}
         for log in batch.glob("rollouts/*/teaching_log.jsonl"):
+            if (log.parent / "failure.json").exists():
+                continue
             trial = report
             result_path = log.parent / "result.json"
             if trial is None and result_path.exists():

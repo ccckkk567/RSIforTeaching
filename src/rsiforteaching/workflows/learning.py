@@ -52,7 +52,7 @@ class TeacherLearning:
         except Exception as error:
             self.failure = error
 
-    async def finish_teaching_round(self):
+    async def drain_pending(self):
         outcomes = await asyncio.gather(*self.pending, return_exceptions=True)
         self.pending.clear()
         if self.worker:
@@ -60,6 +60,9 @@ class TeacherLearning:
         errors = [e for e in [*outcomes, self.failure] if isinstance(e, BaseException)]
         if errors:
             raise RuntimeError("Teacher learning failed: " + "; ".join(map(str, errors))) from errors[0]
+
+    async def finish_teaching_round(self):
+        await self.drain_pending()
         state = read(self.root / "state.json")
         if state["reflections"] > state["consumed_reflections"]:
             await self._once("tail")
