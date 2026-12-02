@@ -64,7 +64,8 @@ class LocalSIFTests(unittest.TestCase):
             build.communicate.return_value = (None, b"")
 
             async def server_start():
-                self.assertTrue((env._sif_path / "staging").is_dir())
+                for target in ("staging", "root", "opt/rsi-harbor-wheelhouse"):
+                    self.assertTrue((env._sif_path / target).is_dir())
                 unpack.assert_awaited_once_with("apptainer", "build", "--sandbox", env._sif_path, expected,
                                                 stderr=asyncio.subprocess.PIPE)
                 raise RuntimeError("reached server start")

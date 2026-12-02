@@ -2,6 +2,7 @@
 import asyncio
 import os
 import re
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -76,7 +77,11 @@ class LocalSIFEnvironment(SingularityEnvironment):
         if build.returncode:
             raise RuntimeError(f"Building sandbox from {source} failed: {stderr.decode(errors='replace').strip()}")
 
-        targets = [("/staging", True), (self._workdir, True)]
+        targets = [("/staging", True), (self._workdir, True), ("/root", True), ("/opt/rsi-harbor-wheelhouse", True)]
+        resolver = Path("/etc/resolv.conf")
+        copy_resolver = self._network_is_public and resolver.is_file()
+        if copy_resolver:
+            targets.append(("/etc", True))
         for mount in self._host_mounts:
             if mount.get("type") == "bind":
                 targets.append((mount["target"], Path(mount["source"]).is_dir()))
@@ -89,6 +94,12 @@ class LocalSIFEnvironment(SingularityEnvironment):
             elif not target.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.touch()
+
+        if copy_resolver:
+            # An image may link resolv.conf to an absolute path under /run.
+            destination = rootfs / "etc/resolv.conf"
+            destination.unlink(missing_ok=True)
+            shutil.copy(resolver, destination)
 
         self._sif_path = rootfs
         try:

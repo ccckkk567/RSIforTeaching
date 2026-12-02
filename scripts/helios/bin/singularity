@@ -23,8 +23,10 @@ if [[ $1 == exec && -n ${RSI_SANDBOX_ROOT:-} ]]; then
     if [[ -n $writable && -n $fakeroot && -n $staging && -d $image &&
           $image == "$RSI_SANDBOX_ROOT"/trial-*/rootfs && $(realpath -- "$image") == "$image" ]]; then
         if [[ -n $nested ]]; then mkdir -p -- "$staging/env_files"; fi
+        install -m 0755 -T "$(dirname -- "$0")/../harbor-bootstrap.sh" "$staging/bootstrap.sh"
         args[writable]=--writable
-        exec apptainer exec --cleanenv --no-mount cwd,hostfs "${args[@]:1}"
+        exec apptainer exec --cleanenv --no-mount cwd,hostfs --env HOME=/root \
+            -B "${RSI_HARBOR_WHEELHOUSE:?}:/opt/rsi-harbor-wheelhouse:ro" "${args[@]:1}"
     fi
 fi
 exec apptainer "$@"

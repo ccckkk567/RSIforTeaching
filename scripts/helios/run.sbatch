@@ -20,6 +20,14 @@ fi
 for var in ${!APPTAINERENV_@} ${!SINGULARITYENV_@} APPTAINER_BIND APPTAINER_BINDPATH SINGULARITY_BIND SINGULARITY_BINDPATH; do
     unset "$var"
 done
+export RSI_HARBOR_WHEELHOUSE="$RSI_GROUP/runtime-assets/harbor-wheelhouse"
+case $1 in
+    run|teach|evaluate)
+        [[ -r "$RSI_HARBOR_WHEELHOUSE/requirements.txt" ]] || {
+            echo "Prepare the Harbor wheelhouse at $RSI_HARBOR_WHEELHOUSE before submitting" >&2
+            exit 1
+        } ;;
+esac
 fields=$(python "$RSI_REPO/scripts/helios/job-config.py" "$@")
 mapfile -t job <<< "$fields"
 export RSI_RUN_ROOT=${job[0]} RSI_OUTPUT_ROOT=${job[1]} RSI_INFERENCE_GPUS=${job[2]} RSI_TRAINING_GPUS=${job[3]}

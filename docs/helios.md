@@ -158,7 +158,9 @@ bash scripts/helios/submit.sh run --config "$CFG" --local "$H5" --method ours
 
 ## 5. 正式提交、状态与恢复
 
-本次两个 SWE Ours 实验从原始模型启动，使用新运行名 `v1-helios-sandbox`。首次提交使用新的本地配置。后续恢复同一新运行时沿用该配置，并启用恢复选项。旧 `v1-helios` 运行保留作故障诊断。
+两个 SWE Ours 实验沿用 `v1-helios-sandbox` 和上次保存的本地配置。首次恢复前，按 `scripts/helios/harbor-runtime-requirements.txt` 一次性下载通用 wheels，并将该文件以 `requirements.txt` 放在同一目录 `$RSI_GROUP/runtime-assets/harbor-wheelhouse`。先恢复 0.8B，观察正式 Agent 请求和 verifier 评分，再恢复 4B。旧 `v1-helios` 运行保留作故障诊断。
+
+每个 Sandbox 使用镜像内的 Python 离线安装控制服务，随后运行任务 setup hook 和 Harbor 原版服务。HOME 指向容器的 `/root`。允许公共网络的环境使用 CPU 节点的 resolver 配置，实际连通性取决于站点网络。
 
 ```bash
 # 设置已验证的 RSI_WALLTIME、RSI_GPU_COUNT、CPU/GPU 内存与 local 中的并行度后
