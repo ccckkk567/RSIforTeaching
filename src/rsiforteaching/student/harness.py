@@ -1,5 +1,6 @@
 from copy import deepcopy
 from functools import lru_cache
+from shlex import quote
 
 from rsiforteaching.data.records import Command, Request
 
@@ -30,9 +31,13 @@ def build_request(history, student):
     return Request(messages=messages, tools=TOOLS, generation=generation)
 
 
-async def execute(environment, call, timeout):
+async def execute(environment, call, timeout, command_setup=None):
     args = Command.model_validate(call.arguments)
-    result = await environment.exec(command=args.command, timeout_sec=timeout)
+    command = args.command
+    if command_setup:
+        script = f"{command_setup} || exit $?\n{command}"
+        command = f"bash -c {quote(script)}"
+    result = await environment.exec(command=command, timeout_sec=timeout)
     return {"stdout": result.stdout, "stderr": result.stderr, "return_code": result.return_code}
 
 

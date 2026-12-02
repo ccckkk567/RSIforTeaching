@@ -3,6 +3,7 @@ from pathlib import Path
 
 from rsiforteaching.integrations.tinker import generate
 from rsiforteaching.state import append, read
+from rsiforteaching.teacher.inputs import teacher_reply_view
 from rsiforteaching.teacher.memory import Memory
 from rsiforteaching.teacher.skills import load_skills
 
@@ -53,7 +54,7 @@ class Teacher:
     async def decide(self, phase, request, proposal, log):
         record = log[phase] = {}
         data = {"phase": phase, "request": request.model_dump(), "previous_decisions": self.session,
-                "proposal": proposal.model_dump() if proposal else None}
+                "proposal": teacher_reply_view(proposal.model_dump()) if proposal else None}
         decision = await self.structured("teaching", data, record)
         choices = ("student_act", "teacher_act") if phase == "pre" else ("accept", "revise")
         if decision.get("decision") not in choices or not isinstance(decision.get("reason"), str):

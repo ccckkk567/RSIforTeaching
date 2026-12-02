@@ -2,6 +2,7 @@ from pathlib import Path
 
 from rsiforteaching.state import read, rows, write
 from rsiforteaching.teacher.harness import Teacher, teaching_view
+from rsiforteaching.teacher.inputs import teacher_reply_view
 from rsiforteaching.teacher.memory import Reflections
 
 
@@ -10,8 +11,13 @@ def rollout_evidence(report):
     events = []
     for entry in rows(directory / "trajectory.jsonl"):
         events.append({k: v for k, v in entry.items() if k != "request"})
-    return {"task": read(directory / "task.json"), "result": report, "events": events,
-            "teaching": list(rows(directory / "teaching_log.jsonl"))}
+    teaching = []
+    for entry in rows(directory / "teaching_log.jsonl"):
+        for key in ("pre", "post", "proposal", "expert"):
+            if isinstance(entry.get(key), dict):
+                entry[key] = teacher_reply_view(entry[key])
+        teaching.append(entry)
+    return {"task": read(directory / "task.json"), "result": report, "events": events, "teaching": teaching}
 
 
 async def reflect(root, config, kind, evidence, source_id, round_no, source_version, artifact):

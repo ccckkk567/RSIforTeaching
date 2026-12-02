@@ -13,7 +13,7 @@
 
 | 设置 | V1 |
 |---|---|
-| 数据 | Harbor-adapted SWE-Gym train/dev 256/64，SWE-bench Verified test 500。Endless Terminals strict_isolated train/dev 256/64，Terminal-Bench 2.1 工程子集 test 73。划分 seed 42 |
+| 数据 | Harbor-adapted SWE-Gym 固定发布版 train/dev 256/64，SWE-bench Verified test 500。Endless Terminals strict_isolated train/dev 256/64，Terminal-Bench 2.1 工程子集 test 73。划分 seed 42 |
 | 轮次与评估 | 3 轮，每轮每个 train 任务一次新 rollout。dev 参与 Teacher 学习反馈，test 仅独立评估最终 Student，每题一次。Base 直接评估初始模型 |
 | 执行预算 | 教学与独立评估并发均为 4，每题最多 64 个响应步骤，单命令 120 秒。教学与评估的 Agent 时限分别为 7200 和 3600 秒 |
 | 可见历史 | 每条 rollout 内 Student 可用一次正常决策步骤纠正格式。每次命令的 stdout、stderr 分别保留最多 10000 个正文字符，超限时展示首尾。后续推理、反思和 SFT 使用同一可见观察 |
@@ -29,13 +29,15 @@
 
 六份清单位于 `configs/splits/v1/`。SWE 按 repo 比例抽样，Terminal 从固定发布版的 strict lane 按 seed 42 打乱后筛选。固定来源与生成规则见[清单说明](../configs/splits/v1/README.md)和[上游记录](references.md)。
 
+本批次 SWE-Gym 的 train/dev 按原清单完整复制固定发布任务，正式运行从原始 Student 权重和完整的第 0 轮 Dev64 baseline 开始。SWE 的每条 Agent 命令先激活 `testbed` Conda 环境。
+
+Teacher 的 Post 和轨迹 Reflection 共用 Reply 输入副本，只省略 `raw` 中已由规范化字段表达的副本及指定的 API 封套字段。完整 `response`、独有字段、错误证据和磁盘日志都保留。输入表示的变化可能影响模型行为。
+
 在数据准备环境安装 `.[data]` 或 README 中的完整 extra。部署使用 `prepare`，它按已提交的清单将选中的任务写入共享项目的 `benchmark_data/tasks/`。复现选题时才运行 `python scripts/setup/prepare_v1_data.py select --benchmark all`。两个动作均支持单一领域和 `--references DIR`。
 
 ```bash
 python scripts/setup/prepare_v1_data.py prepare --benchmark all
 rsiforteaching run --config configs/experiments/swebench-0.8B.yaml --local configs/local/hpc.yaml --method ours
-# 同一实验中断后
-rsiforteaching run --config configs/experiments/swebench-0.8B.yaml --local configs/local/hpc.yaml --method ours --resume
 ```
 
 从新的 HPC 示例填写可用的 Harbor 环境后端、对应尺寸的 Student 权重路径、SGLang 解释器和 TP、slime checkout、训练解释器、节点与每节点 GPU 数，按资源填写并行参数。已有 local 配置需移除旧的空 `benchmark.version` 和 `benchmark.splits`，以便继承 V1 固定值。凭据通过环境提供。模型下载、容器、推理和训练在实际分配上运行。

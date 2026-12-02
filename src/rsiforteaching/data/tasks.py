@@ -5,7 +5,6 @@ import os
 import random
 import shutil
 import subprocess
-import sys
 import tarfile
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
@@ -245,9 +244,33 @@ def manifest_ids(path, destination, count):
     return ids
 
 
-def copy_git_tasks(refs, source, ids, output):
+def copy_git_tasks(refs, source, ids, output, *, replace=False):
     directory = checkout(refs, source)
     paths = [source["path"] + "/" + name for name in ids]
+    if replace:
+        output.mkdir(parents=True, exist_ok=True)
+        output = output.resolve()
+        with TemporaryDirectory(dir=output) as temp:
+            staging = Path(temp)
+            archive = staging / "tasks.tar"
+            subprocess.run(["git", "-C", str(directory), "archive", "--format=tar",
+                            "--output", str(archive), source["revision"], "--", *paths], check=True)
+            with tarfile.open(archive) as bundle:
+                bundle.extractall(staging, filter="data")
+            for path in paths:
+                if not (staging / path / "task.toml").is_file():
+                    raise FileNotFoundError(staging / path / "task.toml")
+            for path in paths:
+                task = staging / path
+                destination = output / task.name
+                if destination.is_symlink():
+                    destination.unlink()
+                elif destination.is_dir():
+                    if destination.resolve().parent != output:
+                        raise ValueError(f"Task directory resolves outside {output}: {destination}")
+                    shutil.rmtree(destination)
+                task.rename(destination)
+        return
     for offset in range(0, len(paths), 64):
         subprocess.run(["git", "-C", str(directory), "checkout", source["revision"], "--",
                         *paths[offset:offset + 64]], check=True)
@@ -256,23 +279,6 @@ def copy_git_tasks(refs, source, ids, output):
         if not (task / "task.toml").is_file():
             raise FileNotFoundError(task / "task.toml")
         shutil.copytree(task, output / task.name, dirs_exist_ok=True, symlinks=True)
-
-
-def prepare_swe(root, refs, source, ids, output):
-    snapshot = swe_snapshot(root, source)
-    originals = {r["instance_id"].lower(): r["instance_id"] for r in swe_records(snapshot, source["split"])}
-    revision = source["adapter_revision"]
-    directory = checkout(refs, {"repository": "https://github.com/harbor-framework/harbor.git", "revision": revision})
-    subprocess.run(["git", "-C", str(directory), "checkout", revision, "--", "adapters/swegym"], check=True)
-    sys.path.insert(0, str(directory / "adapters/swegym"))
-    try:
-        from adapter import SWEGymToHarbor
-        adapter = SWEGymToHarbor(harbor_tasks_root=output, dataset=str(snapshot))
-        generated, failures = adapter.generate_many([originals[name] for name in ids], overwrite=True)
-    finally:
-        sys.path.pop(0)
-    if failures:
-        raise RuntimeError(f"Generated {len(generated)} SWE-Gym tasks; failures: {failures}")
 
 
 def prepare(root, refs, benchmark, config):
@@ -285,7 +291,7 @@ def prepare(root, refs, benchmark, config):
     if len(set(ids)) != len(ids):
         raise ValueError("Duplicate train/dev task")
     if benchmark == "swebench":
-        prepare_swe(root, refs, data["train_dev"], ids, tasks / directories["train"])
+        copy_git_tasks(refs, data["train_dev"]["task_source"], ids, tasks / directories["train"], replace=True)
     else:
         release = endless_release(refs, data["train_dev"])
         records = endless_records(release / "manifests/compatible.jsonl")

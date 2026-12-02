@@ -6,7 +6,7 @@ from rsiforteaching.state import append, write
 
 
 async def run_rollout(history, student, checkpoint, limits, environment, choose, recorder, length=token_length,
-                      *, format_corrections, tool_output_chars):
+                      *, format_corrections, tool_output_chars, command_setup=None):
     stop, detail = "step_limit", None
     try:
         budget = asyncio.timeout(limits["timeout_sec"])
@@ -35,7 +35,7 @@ async def run_rollout(history, student, checkpoint, limits, environment, choose,
                     break
                 for call in answer.tool_calls:
                     try:
-                        raw = await execute(environment, call, limits["command_timeout_sec"])
+                        raw = await execute(environment, call, limits["command_timeout_sec"], command_setup)
                     except Exception as error:
                         stop, detail = "environment_error", str(error)
                         raise RuntimeError(f"Task environment execution failed: {error}") from error
