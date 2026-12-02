@@ -62,7 +62,8 @@ class RSIHarborAgent(BaseAgent):
         await run_rollout(history, config["student"], state["student"], limits, environment,
                           choose_step, Trajectory(directory),
                           format_corrections=config["interaction"].get("format_corrections", 0),
-                          tool_output_chars=config["interaction"].get("tool_output_chars", 10000))
+                          tool_output_chars=config["interaction"].get("tool_output_chars", 10000),
+                          command_setup=config["benchmark"].get("command_setup"))
         context.metadata = read(directory / "agent.json")
 
 

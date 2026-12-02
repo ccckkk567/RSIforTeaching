@@ -2,6 +2,7 @@ benchmark:
   name: swebench-verified
   version: "Verified"
   prompt: swebench.md
+  command_setup: "source /opt/miniconda3/bin/activate && conda activate testbed"
   reward_key: reward
   valid_rewards: [0, 1]
   success_value: 1
@@ -12,13 +13,16 @@ benchmark:
     dev: ../splits/v1/swebench/dev.txt
     test: ../splits/v1/swebench/test.txt
   data:
-    protocol: rsi-v1
+    protocol: rsi-v1-swegym-published
     counts: {train: 256, dev: 64, test: 500}
     train_dev:
       dataset: SWE-Gym/SWE-Gym
       revision: bb94ed9e39bbeb96a7fcbfb533b80f25a7fd59cb
       split: train
-      adapter_revision: cf4bd0043f4e3a91847edf1b799343caf74cf182
+      task_source:
+        repository: https://github.com/harbor-framework/harbor-datasets.git
+        revision: f06d53469810913be9689c35580101fe8f4ae57d
+        path: datasets/swegym
       excluded_instance_ids:
         - bokeh__bokeh-13239
         - conan-io__conan-11803

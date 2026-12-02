@@ -2,6 +2,8 @@
 
 Your task is to resolve the reported issue in the repository at `/testbed`.
 
+Each tool call starts with the `testbed` Conda environment active. Directory changes and environment variables you set during a tool call apply only to that call.
+
 Understand the problem and the expected behavior. Locate and inspect the relevant source code and tests to identify the cause of the issue.
 
 Implement the necessary changes in the repository. Prefer focused changes that address the problem while preserving unrelated functionality.
