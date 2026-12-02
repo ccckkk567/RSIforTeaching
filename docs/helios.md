@@ -2,6 +2,8 @@
 
 适配基线为 `ab8227d`。CPU 组件运行现有工作流、Teacher、Harbor 和 verifier，GPU 组件轮流运行 SGLang 与全参数 SFT。正式清单、评分与 V1 科学参数沿用 main。以下命令用于 Helios 的 Bash。工作区的 CPU 测试不能验证集群资源、容器权限或模型效果。
 
+正式 SWE 作业复用集群现有 checkout、CPU 环境、模型和 SIF。每个 Harbor 环境在 CPU 节点的作业私有临时目录中解包一次 SIF；Agent 和共享 verifier 使用同一份可写状态。环境停止后释放 Sandbox。下文第 1–4 节为初次部署及按需排错的历史示例。
+
 ## 1. 独立 checkout、数据和解释器
 
 先将分支推送到 origin。在登录节点的新 shell 中执行以下设置。另开 shell 时重新设置变量并激活同一个 CPU 环境。
@@ -146,32 +148,7 @@ bash scripts/helios/submit.sh check --config "$CFG" --local "$SMOKE" -- \
   python scripts/helios/smoke-gpu.py training --config "$CFG" --local "$SMOKE"
 ```
 
-**H4 Harbor**。在登录节点已设置上述变量的 shell 中申请一个独立的 x86 交互 Step。已有获批 CPU 计算 shell 时可以直接使用。
-
-```bash
-srun --partition=plgrid --account=plggdvps01-cpu --qos=normal \
-  --nodes=1 --ntasks=1 --cpus-per-task="$RSI_CPU_CORES" --mem="$RSI_CPU_MEM" \
-  --time="$RSI_WALLTIME" --pty bash -l
-```
-
-在分配到的 CPU shell 执行：
-
-```bash
-cd "$RSI_REPO"
-module load GCCcore/13.3.0 Python/3.12.3
-source "$RSI_CPU_VENV/bin/activate"
-command -v singularity >/dev/null || export PATH="$RSI_REPO/scripts/helios/bin:$PATH"
-for cfg in "$CFG" "$TERMINAL"; do
-    for split in train test; do
-        python scripts/helios/smoke-harbor.py --config "$cfg" --local "$SMOKE" \
-          --split "$split" --output "$RSI_GROUP/outputs/helios-smoke/harbor" || exit 1
-    done
-done
-python scripts/helios/smoke-harbor.py --config "$CFG" --local "$SMOKE" \
-  --split train --output "$RSI_GROUP/outputs/helios-smoke/harbor" --isolation
-```
-
-记录实际任务和 SIF。检查真实的环境启动、命令、verifier、有效 reward 与清理。Nop 的有效零奖励可以通过基础设施检查。若 Apptainer 仅能使用 fakeroot 命令的 mode 4，官方要求 sandbox；保留实际错误、版本、trial/verifier 日志，将该后端标记为阻塞。保留上游的隔离与能力检查。[Apptainer fakeroot](https://apptainer.org/docs/user/1.5/fakeroot.html)
+**H4 Harbor**。作业 27231755 已在 Helios 验证 mode 4 可以从已有 SWE SIF 创建 Sandbox、执行命令并写入日志。正式作业使用 CPU 启动脚本设置的 Sandbox 根与参数转发器；Harbor bootstrap 和 verifier 的实机结果以正式 trial 日志为准。
 
 **H5 短闭环**。确认独立 smoke 清单中的四个任务都有可用镜像。运行后检查实际写出的 train 样本数、Megatron checkpoint、HF 导出、重载、dev、feedback 和 test。无成功示范时状态机允许跳过训练，应记录未覆盖的阶段，保留 H3 的独立证据。
 
@@ -181,7 +158,7 @@ bash scripts/helios/submit.sh run --config "$CFG" --local "$H5" --method ours
 
 ## 5. 正式提交、状态与恢复
 
-正式提交前须在实际申请的资源上验证对应尺寸的 65536 上下文、并发 4、全参数 BF16、global/micro batch 32/1 和阶段所需镜像。可以在独立 smoke 输出根用正式预算和代表性长样本核对显存、训练和时长；短算术样本不足以证明长序列能力。TP/PP 等仅按实测显式调整。不要使用默认 30 分钟短作业时限启动长实验。
+本次两个 SWE Ours 实验从原始模型启动，使用新运行名 `v1-helios-sandbox`。首次提交使用新的本地配置。后续恢复同一新运行时沿用该配置，并启用恢复选项。旧 `v1-helios` 运行保留作故障诊断。
 
 ```bash
 # 设置已验证的 RSI_WALLTIME、RSI_GPU_COUNT、CPU/GPU 内存与 local 中的并行度后
@@ -199,14 +176,8 @@ tail -f "$RSI_GROUP/logs/helios/$jid.out"
 bash scripts/helios/submit.sh run --config "$CFG" --local "$LOCAL" --method ours --resume
 ```
 
-同轮训练中断时，先确认该轮 `megatron/latest_checkpointed_iteration.txt`、对应 `iter_*` 和 `rollout/global_dataset_state_dict_<iteration>.pt` 一致，且 state 的 stage 为 train。以下示例用于第 1 轮：
-
-```bash
-RUN="$RSI_GROUP/outputs/helios/v1-helios/swebench-verified/qwen3.5-0.8B/ours"
-bash scripts/helios/submit.sh train --run-dir "$RUN" --round 1 --resume-training
-# 训练阶段成功后，再提交上面的 run --resume 继续 activate 与评估
-```
+同轮训练中断时，先确认该轮 `megatron/latest_checkpointed_iteration.txt`、对应 `iter_*` 和 `rollout/global_dataset_state_dict_<iteration>.pt` 一致，且 state 的 stage 为 train。
 
 教学抛错或协程取消时会等待已开始的反思和 batch，并保留原错误；只有教学正常返回才执行轮末 tail。Slurm 硬杀仍可能打断文件写入。恢复前核对 state、已完成 trial、reflection 的 experience_ids、Memory、Teacher 版本、计数和 checkpoint。已有结果继续按原 Harbor 规则处理。
 
-**验收记录**：本分支包含部署代码、CPU 回归和实机入口。H1–H5、站点异构 QoS、CPU→ARM 通信、SIF 的 fakeroot/writable-tmpfs、训练与 HF 重载、正式长上下文资源和 walltime 均需要 Helios 的实际执行记录。
+0.8B 的 Triton 推理服务已在集群启动。4B 推理、端到端评分、长序列 SFT 及并发 Sandbox 的节点临时空间用量仍待正式作业验证。

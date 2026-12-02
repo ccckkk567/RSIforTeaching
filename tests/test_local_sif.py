@@ -1,4 +1,5 @@
 import asyncio
+import os
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -44,6 +45,7 @@ class LocalSIFTests(unittest.TestCase):
                     resolve_sif(root / environment, base, image)
 
     def test_provider_construction_and_prebuilt_start_path(self):
+        from harbor.environments.singularity.singularity import SingularityEnvironment
         from harbor.models.task.config import EnvironmentConfig
         from harbor.models.trial.paths import TrialPaths
         from rsiforteaching.integrations.local_sif import LocalSIFEnvironment
@@ -58,12 +60,22 @@ class LocalSIFTests(unittest.TestCase):
                           singularity_image_cache_dir=root / "cache")
             env = LocalSIFEnvironment(task_env_config=config, **kwargs)
             self.assertEqual(config.docker_image, "org/img")
-            # Stop at the real provider's first container-start call, including on Windows.
-            with patch("sys.platform", "linux"), patch.object(env, "_convert_docker_to_sif", new_callable=AsyncMock) as pull, \
-                    patch.object(env, "_start_server", side_effect=RuntimeError("reached server start")):
+            build = AsyncMock(returncode=0)
+            build.communicate.return_value = (None, b"")
+
+            async def server_start():
+                self.assertTrue((env._sif_path / "staging").is_dir())
+                unpack.assert_awaited_once_with("apptainer", "build", "--sandbox", env._sif_path, expected,
+                                                stderr=asyncio.subprocess.PIPE)
+                raise RuntimeError("reached server start")
+
+            with patch("sys.platform", "linux"), patch.dict(os.environ, RSI_SANDBOX_ROOT=tmp), \
+                    patch("asyncio.create_subprocess_exec", return_value=build) as unpack, \
+                    patch.object(SingularityEnvironment, "_start_server", side_effect=server_start):
                 with self.assertRaisesRegex(RuntimeError, "reached server start"):
                     asyncio.run(env.start(force_build=True))
-                pull.assert_not_awaited()
             self.assertEqual(env._sif_path, expected)
+            self.assertTrue(expected.is_file())
+            self.assertFalse(list(root.glob("trial-*")))
             with self.assertRaisesRegex(RuntimeError, "GPU"):
                 LocalSIFEnvironment(task_env_config=EnvironmentConfig(docker_image="org/img", gpus=1), **kwargs)

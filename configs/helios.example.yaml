@@ -17,6 +17,7 @@ inference:
   tp: 1
   bind_host: 0.0.0.0
   readiness: log-and-http
+  extra_args: [--attention-backend, triton, --mm-attention-backend, triton_attn]
 training:
   slime_path: /ABS/DATA/runtimes/slime
   python: /ABS/HELIOS_REPO/scripts/helios/training-python

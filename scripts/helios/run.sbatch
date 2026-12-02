@@ -10,9 +10,7 @@ if ! type module >/dev/null 2>&1; then
 fi
 module load GCCcore/13.3.0 Python/3.12.3
 source "$RSI_CPU_VENV/bin/activate"
-if ! command -v singularity >/dev/null && command -v apptainer >/dev/null; then
-    export PATH="$RSI_REPO/scripts/helios/bin:$PATH"
-fi
+export PATH="$RSI_REPO/scripts/helios/bin:$PATH"
 if [[ -n ${RSI_CREDENTIALS_FILE:-} ]]; then
     set -a
     source "$RSI_CREDENTIALS_FILE"
@@ -48,15 +46,20 @@ case $1 in
         ;;
 esac
 printf 'CPU %s, GPU component %s on %s, attempt %s\n' "$(hostname)" "$RSI_GPU_COMPONENT" "$nodes" "$RSI_ATTEMPT"
+RSI_SANDBOX_ROOT=$(mktemp -d "/tmp/rsi-harbor-$SLURM_JOB_ID.XXXXXXXX")
+export RSI_SANDBOX_ROOT
 cleanup() {
     local rc=$?
     trap - EXIT
     bash "$RSI_REPO/scripts/helios/gpu-python.sh" cleanup || { (( rc != 0 )) || rc=1; }
+    rm -rf -- "$RSI_SANDBOX_ROOT" || { (( rc != 0 )) || rc=1; }
     exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
+export APPTAINER_TMPDIR="$RSI_SANDBOX_ROOT/build-tmp"
+mkdir -- "$APPTAINER_TMPDIR"
 if [[ $1 == check ]]; then
     while [[ $1 != -- ]]; do shift; done
     shift

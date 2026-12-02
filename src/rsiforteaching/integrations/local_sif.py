@@ -1,7 +1,9 @@
 """Run pinned Harbor Singularity trials against local task images."""
+import asyncio
 import os
 import re
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from harbor.environments.singularity.singularity import SingularityEnvironment, SingularityOptions
 
@@ -41,7 +43,61 @@ class LocalSIFOptions(SingularityOptions):
 class LocalSIFEnvironment(SingularityEnvironment):
     options_model = LocalSIFOptions
     options: LocalSIFOptions
+    _sandbox: TemporaryDirectory | None = None
 
     @property
     def _docker_image(self) -> str:
         return str(resolve_sif(self.environment_dir, self.options.sif_root, self.task_env_config.docker_image))
+
+    async def start(self, force_build: bool) -> None:
+        try:
+            await super().start(force_build)
+        except BaseException as error:
+            try:
+                await self.stop(delete=True)
+            except Exception as cleanup_error:
+                error.add_note(f"Sandbox cleanup failed: {cleanup_error!r}")
+            raise
+
+    async def _start_server(self) -> None:
+        source = self._sif_path
+        self._sandbox = TemporaryDirectory(prefix="trial-", dir=os.environ["RSI_SANDBOX_ROOT"])
+        rootfs = Path(self._sandbox.name) / "rootfs"
+        build = await asyncio.create_subprocess_exec(
+            "apptainer", "build", "--sandbox", rootfs, source, stderr=asyncio.subprocess.PIPE
+        )
+        try:
+            _, stderr = await build.communicate()
+        except asyncio.CancelledError:
+            if build.returncode is None:
+                build.terminate()
+            await build.communicate()
+            raise
+        if build.returncode:
+            raise RuntimeError(f"Building sandbox from {source} failed: {stderr.decode(errors='replace').strip()}")
+
+        targets = [("/staging", True), (self._workdir, True)]
+        for mount in self._host_mounts:
+            if mount.get("type") == "bind":
+                targets.append((mount["target"], Path(mount["source"]).is_dir()))
+        for name, is_dir in targets:
+            target = (rootfs / str(name).lstrip("/")).resolve()
+            if not target.is_relative_to(rootfs):
+                raise ValueError(f"Sandbox target escapes rootfs: {name}")
+            if is_dir:
+                target.mkdir(parents=True, exist_ok=True)
+            elif not target.exists():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+
+        self._sif_path = rootfs
+        try:
+            await super()._start_server()
+        finally:
+            self._sif_path = source
+
+    async def stop(self, delete: bool) -> None:
+        await super().stop(delete)
+        if self._sandbox is not None:
+            await asyncio.to_thread(self._sandbox.cleanup)
+            self._sandbox = None
