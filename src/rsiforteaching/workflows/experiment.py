@@ -5,7 +5,7 @@ import yaml
 
 from rsiforteaching.config import required, run_dir
 from rsiforteaching.data.dataset import export_sft_dataset
-from rsiforteaching.evaluation.metrics import evaluation, summarize
+from rsiforteaching.evaluation.metrics import evaluation, read_evaluation, require_valid_report, summarize
 from rsiforteaching.integrations.service import StudentService
 from rsiforteaching.integrations.slime import train_student
 from rsiforteaching.integrations.swanlab import reporting
@@ -50,7 +50,7 @@ async def evaluate_student(root, config, split, n, checkpoint):
     directory = root / "evaluations" / split / f"{split}-round-{n:03}"
     path = directory / "metrics.json"
     if path.exists():
-        result = read(path)
+        result = read_evaluation(path)
         if result["student"] != checkpoint:
             raise ValueError("Existing evaluation used another checkpoint")
         return result
@@ -85,6 +85,11 @@ def advance_round(root, config, n):
 
 
 async def run_experiment(root, config, stop_after=None, resume_training=False):
+    # Older runs may have advanced past an invalid baseline or teaching round.
+    for path in root.glob("evaluations/*/*/metrics.json"):
+        read_evaluation(path)
+    for path in root.glob("rollouts/*/result.json"):
+        require_valid_report(read(path))
     with reporting(root, config) as reporter:
         if reporter:
             reporter.publish(summarize(root))

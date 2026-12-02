@@ -8,7 +8,7 @@ from harbor.job import Job
 from harbor.models.job.config import JobConfig
 
 from rsiforteaching.data.trajectory import Trajectory
-from rsiforteaching.evaluation.metrics import verdict
+from rsiforteaching.evaluation.metrics import require_valid_report, verdict
 from rsiforteaching.integrations.inference import Student
 from rsiforteaching.interaction.controller import choose
 from rsiforteaching.interaction.rollout import run_rollout
@@ -92,6 +92,8 @@ async def run_job(root, config, phase, round_no, learning=None):
     options = config["teaching" if phase == "teaching" else "evaluation"]
     reports = [read(p) for p in output.glob("*/result.json")]
     reports = [r for r in reports if r["phase"] == phase and r["round"] == round_no]
+    for report in reports:
+        require_valid_report(report)
     completed = {r["task_path"] for r in reports}
     if not completed.issubset({str(p) for p in tasks}) or len(completed) != len(reports):
         raise ValueError("Saved trial results disagree with the task manifest")
@@ -122,7 +124,10 @@ async def run_job(root, config, phase, round_no, learning=None):
         "agents": [{"import_path": RSIHarborAgent.import_path(), "override_timeout_sec": options["timeout_sec"], "kwargs": {
             "run_root": str(root), "phase": phase, "output": str(output)}}]}))
 
+    aborting = False
+
     async def ended(event):
+        nonlocal aborting
         trial = event.result.model_dump(mode="json")
         directory = output / str(event.trial_id)
         task = read(directory / "task.json") if (directory / "task.json").exists() else {}
@@ -134,6 +139,13 @@ async def run_job(root, config, phase, round_no, learning=None):
                   "agent": agent, "task_success": success, "status": status, "verifier": trial["verifier_result"],
                   "exception": trial["exception_info"], "student": task.get("student"),
                   "teacher_version": task.get("teacher_version")}
+        if success is None:
+            trial_dir = root / "harbor" / job_name / event.trial_name
+            write(directory / "failure.json", {**report, "harbor_trial": str(trial_dir)})
+            if not aborting:
+                aborting = True
+                raise RuntimeError(f"Invalid {phase} trial {event.trial_name}: {status}. See {trial_dir}")
+            return
         write(directory / "result.json", report)
         reports.append(report)
         after_teaching(report)
