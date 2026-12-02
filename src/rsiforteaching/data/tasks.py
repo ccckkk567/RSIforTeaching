@@ -250,8 +250,11 @@ def copy_git_tasks(refs, source, ids, output, *, replace=False):
     if replace:
         git = ["git", "-C", str(directory)]
         revision = source["revision"]
+        source_path = PurePosixPath(source["path"])
+        # Archive also consults attributes inherited from outside the task directories.
+        attributes = [str(parent / ".gitattributes") for parent in (source_path, *source_path.parents)]
         objects = subprocess.check_output([*git, "rev-list", "--objects", "--no-object-names",
-                                           "--missing=print", revision, "--", *paths], text=True)
+                                           "--missing=print", revision, "--", *attributes, *paths], text=True)
         missing = sorted(line[1:] for line in objects.splitlines() if line.startswith("?"))
         if missing:
             # Fetch the selected blobs together before archive reads their contents.
