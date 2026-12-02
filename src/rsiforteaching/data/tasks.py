@@ -145,17 +145,15 @@ def prepare_endless(release, records, ids, output):
 
 def checkout(refs, source):
     url, revision = source["repository"], source["revision"]
-    directory = refs / url.rsplit("/", 1)[-1].removesuffix(".git")
-    if directory.is_dir() and not (directory / ".git").exists():
-        # Local reading excerpts can coexist with the pinned upstream checkout.
-        directory = directory / "checkout"
+    # Keep ordinary shallow snapshots separate from the old partial clones.
+    directory = refs / "git-shallow" / url.rsplit("/", 1)[-1].removesuffix(".git")
     if not (directory / ".git").exists():
-        directory.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(["git", "clone", "--filter=blob:none", "--no-checkout", "--depth=1",
-                        url, str(directory)], check=True)
+        subprocess.run(["git", "init", str(directory)], check=True)
     git = ["git", "-C", str(directory)]
     if subprocess.run([*git, "cat-file", "-e", revision + "^{commit}"], stderr=subprocess.DEVNULL).returncode:
-        subprocess.run([*git, "fetch", "--filter=blob:none", "--depth=1", "origin", revision], check=True)
+        print(f"Fetching shallow snapshot {revision[:12]} from {url}", flush=True)
+        subprocess.run([*git, "fetch", "--depth=1", "--no-tags", url,
+                        f"{revision}:refs/snapshots/{revision}"], check=True)
     return directory
 
 
@@ -250,19 +248,6 @@ def copy_git_tasks(refs, source, ids, output, *, replace=False):
     if replace:
         git = ["git", "-C", str(directory)]
         revision = source["revision"]
-        source_path = PurePosixPath(source["path"])
-        # Archive also consults attributes inherited from outside the task directories.
-        attributes = [str(parent / ".gitattributes") for parent in (source_path, *source_path.parents)]
-        objects = subprocess.check_output([*git, "rev-list", "--objects", "--no-object-names",
-                                           "--missing=print", revision, "--", *attributes, *paths], text=True)
-        missing = sorted(line[1:] for line in objects.splitlines() if line.startswith("?"))
-        if missing:
-            # Fetch the selected blobs together before archive reads their contents.
-            print(f"Fetching {len(missing)} missing Git objects for {len(paths)} tasks", flush=True)
-            subprocess.run([*git, "-c", "fetch.negotiationAlgorithm=noop", "fetch",
-                            "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
-                            "--filter=blob:none", "--progress", "origin", "--stdin"],
-                           input="\n".join(missing) + "\n", text=True, check=True)
         output.mkdir(parents=True, exist_ok=True)
         output = output.resolve()
         with TemporaryDirectory(dir=output) as temp:
