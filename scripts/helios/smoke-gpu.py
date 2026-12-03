@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 
+from rsiforteaching.attempts import current_attempt
 from rsiforteaching.config import load_config, run_dir
 from rsiforteaching.data.records import Response
 from rsiforteaching.integrations.inference import Student, student_connection
@@ -55,7 +56,7 @@ async def serve_and_check(root, config, checkpoint, check_auth=False):
         await service.stop()
     wrapper = Path(config["project"]) / "scripts/helios/gpu-python.sh"
     subprocess.run(["bash", str(wrapper), "assert-stopped", "inference"], check=True)
-    with (root / "logs/inference.log").open("rb") as log:
+    with (attempt / "inference.log").open("rb") as log:
         if any(key.encode() in line for line in log):
             raise RuntimeError("Service key found in smoke inference log")
     print(f"Validated inference, log redaction and Step exit for {checkpoint}", flush=True)
@@ -90,7 +91,8 @@ async def main():
     parser.add_argument("--local", required=True)
     args = parser.parse_args()
     config = load_config(args.config, local=args.local)
-    allowed = (Path(os.environ["RSI_GROUP"]) / "outputs/helios-smoke").resolve()
+    current_attempt.set(Path(os.environ["RSI_ATTEMPT"]))
+    allowed = (Path(os.environ["RSI_DATA"]) / "outputs/helios-smoke").resolve()
     root = (run_dir(config) / f"smoke-{args.phase}-{uuid4().hex}").resolve()
     if not root.is_relative_to(allowed):
         raise ValueError(f"Use a smoke local YAML with output_root under {allowed}")

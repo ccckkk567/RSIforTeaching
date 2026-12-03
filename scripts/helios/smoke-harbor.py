@@ -40,9 +40,9 @@ async def smoke(args):
         raise ValueError("Select LocalSIFEnvironment in the local overlay")
     sif_root = Path(backend["kwargs"]["sif_root"])
     output = Path(args.output).resolve()
-    group = Path(os.getenv("RSI_GROUP", "/net/storage/pr3/plgrid/plggdvps/plgrunqilin/fat01/RSIforTeaching"))
-    if not output.is_relative_to((group / "outputs/helios-smoke").resolve()):
-        raise ValueError("Choose an output under GROUP/outputs/helios-smoke")
+    data = Path(os.getenv("RSI_DATA", "/net/scratch/hscra/plgrid/plgrunqilin/fat01"))
+    if not output.is_relative_to((data / "outputs/helios-smoke").resolve()):
+        raise ValueError("Choose an output under SCRATCH/outputs/helios-smoke")
     tasks = task_paths(config["benchmark"], args.split)
     for task in tasks:
         if args.task and task.name != args.task:

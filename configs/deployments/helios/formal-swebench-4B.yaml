@@ -1,6 +1,6 @@
-name: formal-swegym-published-20261202-02
-output_root: /net/storage/pr3/plgrid/plggdvps/plgrunqilin/fat01/RSIforTeaching/outputs/helios
-tracking: {mode: disabled, project: RSIforTeaching, workspace: null}
+name: formal-swegym-scratch-20261203-03
+output_root: /net/scratch/hscra/plgrid/plgrunqilin/fat01/outputs/helios
+tracking: {mode: online, project: RSIforTeaching, workspace: null}
 benchmark:
   environment:
     type: null

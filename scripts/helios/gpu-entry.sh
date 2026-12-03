@@ -19,8 +19,10 @@ IFS=, read -ra devices <<< "${CUDA_VISIBLE_DEVICES:?Slurm did not set GPU visibi
 (( ${#devices[@]} == RSI_STAGE_GPUS )) || { echo 'GPU visibility differs from requested Step' >&2; exit 1; }
 [[ -r $RSI_ARM_SIF && -s $RSI_ARM_SIF ]] || { echo "Missing ARM SIF: $RSI_ARM_SIF" >&2; exit 1; }
 
-mkdir -p -- "$RSI_STEP_DIR/home"
-opts=(--nv --cleanenv --containall --no-mount hostfs,bind-paths --home "$RSI_STEP_DIR/home:/home/rsi" --pwd "$PWD")
+gpu_home=$(mktemp -d "/tmp/rsi-gpu-home-${RSI_GPU_COMPONENT}.${SLURM_STEP_ID}.XXXXXXXX")
+trap 'rm -rf -- "$gpu_home" || echo "Could not clean GPU HOME: $gpu_home" >&2' EXIT
+export APPTAINERENV_HOME=/home/rsi
+opts=(--nv --cleanenv --containall --no-mount hostfs,bind-paths --home "$gpu_home:/home/rsi" --pwd "$PWD")
 # A logical DATA path and its GROUP target may both occur in the saved config.
 bind_dir() {
     local path=$1 mode=$2 real
@@ -30,7 +32,7 @@ bind_dir() {
     if [[ $real != "$path" ]]; then opts+=(--bind "$real:$real:$mode"); fi
 }
 bind_dir "$RSI_REPO" ro
-bind_dir "$RSI_DATA/data/RSIforTeaching" ro
+bind_dir "$RSI_REPO/benchmark_data" ro
 bind_dir "$RSI_OUTPUT_ROOT" rw
 if [[ $RSI_MODEL == "$RSI_DATA/models/hfhub/"* ]]; then bind_dir "$RSI_DATA/models/hfhub" ro
 else bind_dir "$RSI_MODEL" ro; fi
@@ -60,4 +62,4 @@ if [[ -v RSI_KEY_ARG_INDEX ]]; then
     argv[RSI_KEY_ARG_INDEX]=$RSI_ARM_API_KEY
     unset RSI_ARM_API_KEY RSI_KEY_ARG_INDEX
 fi
-exec apptainer exec "${opts[@]}" "$RSI_ARM_SIF" /opt/sglang/bin/python "${argv[@]}"
+apptainer exec "${opts[@]}" "$RSI_ARM_SIF" /opt/sglang/bin/python "${argv[@]}"

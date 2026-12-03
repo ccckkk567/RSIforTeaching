@@ -20,7 +20,7 @@ fi
 for var in ${!APPTAINERENV_@} ${!SINGULARITYENV_@} APPTAINER_BIND APPTAINER_BINDPATH SINGULARITY_BIND SINGULARITY_BINDPATH; do
     unset "$var"
 done
-export RSI_HARBOR_WHEELHOUSE="$RSI_GROUP/runtime-assets/harbor-wheelhouse"
+export RSI_HARBOR_WHEELHOUSE="$RSI_DATA/runtime-assets/harbor-wheelhouse"
 case $1 in
     run|teach|evaluate)
         [[ -r "$RSI_HARBOR_WHEELHOUSE/requirements.txt" ]] || {
@@ -39,20 +39,22 @@ nodes=$(scontrol show hostnames "${SLURM_JOB_NODELIST_HET_GROUP_1:?Missing GPU c
 export RSI_STUDENT_API_URL="http://$nodes:$(python -c 'import secrets; print(20000 + secrets.randbelow(30000))')/v1"
 RSI_STUDENT_API_KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')
 export RSI_STUDENT_API_KEY
-attempts="$RSI_GROUP/logs/helios/attempts"
-mkdir -p -- "$attempts" "$RSI_OUTPUT_ROOT"
-RSI_ATTEMPT=$(mktemp -d "$attempts/$SLURM_JOB_ID.XXXXXXXX")
-export RSI_ATTEMPT
-export TMPDIR="$RSI_ATTEMPT/cpu-tmp"
-mkdir -p -- "$TMPDIR"
 case $1 in
-    evaluate) ;; # The existing CLI creates an independent standalone UUID.
+    evaluate|check) attempts="$RSI_DATA/logs/helios/attempts" ;;
     *)
         mkdir -p -- "$RSI_RUN_ROOT"
         exec 8>"$RSI_RUN_ROOT/.helios.lock"
         flock -n 8 || { echo "Another workflow owns $RSI_RUN_ROOT" >&2; exit 1; }
+        attempts="$RSI_RUN_ROOT/logs/attempts"
         ;;
 esac
+mkdir -p -- "$attempts" "$RSI_OUTPUT_ROOT"
+RSI_ATTEMPT=$(mktemp -d "$attempts/$SLURM_JOB_ID.XXXXXXXX")
+export RSI_ATTEMPT
+RSI_CODE_REVISION=$(git -C "$RSI_REPO" rev-parse HEAD)
+export RSI_CODE_REVISION
+export TMPDIR="$RSI_ATTEMPT/cpu-tmp"
+mkdir -p -- "$TMPDIR"
 printf 'CPU %s, GPU component %s on %s, attempt %s\n' "$(hostname)" "$RSI_GPU_COMPONENT" "$nodes" "$RSI_ATTEMPT"
 RSI_SANDBOX_ROOT=$(mktemp -d "/tmp/rsi-harbor-$SLURM_JOB_ID.XXXXXXXX")
 export RSI_SANDBOX_ROOT
@@ -73,5 +75,5 @@ if [[ $1 == check ]]; then
     shift
     "$@"
 else
-    python -m rsiforteaching.cli "$@"
+    python -u -m rsiforteaching.cli "$@"
 fi

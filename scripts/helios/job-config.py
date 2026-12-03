@@ -46,7 +46,7 @@ def main():
         if type(count) != int or not 1 <= count <= int(os.environ["RSI_GPU_COUNT"]):
             raise ValueError("Stage GPU count exceeds the allocation or is invalid")
     output = Path(config["output_root"]).resolve()
-    outputs = Path(os.environ["RSI_GROUP"]).resolve() / "outputs"
+    outputs = Path(os.environ["RSI_DATA"]).resolve() / "outputs"
     allowed = ("helios-smoke",) if stage == "check" else ("helios", "helios-smoke")
     if not any(output.is_relative_to(outputs / name) for name in allowed):
         raise ValueError(f"Expected output_root below {outputs} in {allowed}")

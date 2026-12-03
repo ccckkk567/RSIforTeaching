@@ -1,6 +1,6 @@
-# Generate machine-local absolute paths using the instructions in docs/helios.md.
+# Substitute the absolute DATA and HELIOS_REPO paths for this checkout.
 name: v1-helios
-output_root: /ABS/GROUP/outputs/helios
+output_root: /ABS/DATA/outputs/helios
 tracking: {mode: online, project: RSIforTeaching, workspace: null}
 benchmark:
   environment:
@@ -17,6 +17,7 @@ inference:
   tp: 1
   bind_host: 0.0.0.0
   readiness: log-and-http
+  startup_timeout: 1800
   extra_args: [--attention-backend, triton, --mm-attention-backend, triton_attn]
 training:
   slime_path: /ABS/DATA/runtimes/slime

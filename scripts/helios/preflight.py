@@ -19,7 +19,6 @@ from rsiforteaching.integrations.local_sif import LocalSIFEnvironment, resolve_s
 
 REPO = Path(__file__).resolve().parents[2]
 DATA = Path(os.getenv("RSI_DATA", "/net/scratch/hscra/plgrid/plgrunqilin/fat01"))
-GROUP = Path(os.getenv("RSI_GROUP", "/net/storage/pr3/plgrid/plggdvps/plgrunqilin/fat01/RSIforTeaching"))
 
 
 def readable(path):
@@ -81,7 +80,7 @@ def main():
     problems = []
     if Path(rsiforteaching.__file__).resolve().parent != REPO / "src/rsiforteaching":
         problems.append(f"Wrong project import: {rsiforteaching.__file__}")
-    expected_venv = Path(os.getenv("RSI_CPU_VENV", str(GROUP / "env/rsiforteaching-helios-x86")))
+    expected_venv = Path(os.getenv("RSI_CPU_VENV", str(DATA / "env/rsiforteaching-x86")))
     if Path(sys.prefix).resolve() != expected_venv.resolve():
         problems.append(f"Workflow interpreter {sys.executable} is outside {expected_venv}")
     for role in ("inference", "training"):
@@ -94,8 +93,8 @@ def main():
     train = config["training"]
     if train["nodes"] != 1 or not 1 <= config["inference"]["tp"] <= args.gpus or not 1 <= train["gpus_per_node"] <= args.gpus:
         problems.append("Inference/training requests exceed the single-node allocation")
-    arm_env = Path(os.getenv("RSI_ARM_ENV", str(GROUP / "env/slime-arm")))
-    megatron = Path(os.getenv("RSI_MEGATRON", str(GROUP / "runtimes/Megatron-LM")))
+    arm_env = Path(os.getenv("RSI_ARM_ENV", str(DATA / "env/slime-arm")))
+    megatron = Path(os.getenv("RSI_MEGATRON", str(DATA / "runtimes/Megatron-LM")))
     for path in [Path(os.getenv("RSI_ARM_SIF", str(DATA / "containers/sglang-v0.5.21-arm64.sif"))),
                  arm_env / "bin/python", Path(train["slime_path"]) / "train.py",
                  megatron / "megatron/core/__init__.py", *model_files(Path(config["student"]["model_path"]))]:
@@ -103,7 +102,7 @@ def main():
             problems.append(f"Missing/empty/unreadable: {path}")
     run = run_dir(config)
     output = Path(config["output_root"]).resolve()
-    allowed = (GROUP / "outputs/helios", GROUP / "outputs/helios-smoke")
+    allowed = (DATA / "outputs/helios", DATA / "outputs/helios-smoke")
     if not any(output.is_relative_to(base.resolve()) for base in allowed):
         problems.append(f"Output is outside Helios output roots: {run}")
     parent = next((p for p in (output, *output.parents) if p.exists()), None)
