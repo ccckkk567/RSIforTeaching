@@ -1,5 +1,8 @@
 """Publish only the experiment's round-level scalars from the workflow process."""
+import sys
 from contextlib import contextmanager
+
+from rsiforteaching.attempts import current_attempt
 
 from rsiforteaching.state import read, write
 
@@ -52,22 +55,30 @@ def round_scalars(entry, method):
 class SwanLabReporter:
     def __init__(self, run):
         self.run = run
-        self.rounds = set()
-        self.tests = set()
+        self.enabled = True
 
-    def publish(self, summary):
+    def log(self, payload, n):
+        try:
+            self.run.log(payload, step=n)
+        except Exception as error:
+            self.enabled = False
+            print(f"SwanLab log failed; local recording continues: {error}", file=sys.stderr)
+
+    def publish(self, summary, round_no=None, include_round=True, include_test=True):
         for entry in summary["rounds"]:
             n = entry["round"]
-            if entry["complete"] and n not in self.rounds:
+            if not self.enabled:
+                return
+            if round_no is not None and n != round_no:
+                continue
+            if include_round and entry["complete"]:
                 payload = round_scalars(entry, summary["method"])
                 if payload:
-                    self.run.log(payload, step=n)
-                self.rounds.add(n)
-            if entry["student_performance"]["test"] is not None and n not in self.tests:
+                    self.log(payload, n)
+            if self.enabled and include_test and entry["student_performance"]["test"] is not None:
                 payload = _evaluation(entry, "test")
                 _tokens(payload, summary["usage"], "teacher.", "total_cost/teacher")
-                self.run.log(payload, step=n)
-                self.tests.add(n)
+                self.log(payload, n)
 
 
 @contextmanager
@@ -80,19 +91,13 @@ def reporting(root, config):
     if mode not in ("online", "offline"):
         raise ValueError(f"Unsupported tracking.mode: {mode}")
 
-    import swanlab
-
-    path = root / "logs/swanlab.json"
-    previous = read(path) if path.exists() else {}
+    directory = current_attempt.get()
+    launch = read(directory / "attempt.json")
     project = tracking.get("project", "RSIforTeaching")
     workspace = tracking.get("workspace")
-    online_id = previous.get("online_id")
-    if previous.get("mode") == "online":
-        online_id = previous["id"]
-    resume = {"id": online_id, "resume": "allow"} if online_id and mode == "online" else {}
     benchmark = config["benchmark"]
     student = config["student"]["variant"]
-    name = "-".join((config["name"], benchmark["name"], student, config["method"]))
+    name = "-".join((config["name"], student, config["method"], directory.name))
     metadata = {"name": config["name"], "method": config["method"], "rounds": config["rounds"],
                 "benchmark": benchmark["name"], "benchmark_version": benchmark["version"], "student": student,
                 "teacher_model": config["teacher"]["model"],
@@ -119,22 +124,30 @@ def reporting(root, config):
         values = {k: source[k] for k in keys if k in source}
         if values:
             metadata.setdefault(group, {}).update(values)
-    settings = swanlab.Settings(interactive=False, terminal=swanlab.Settings.Terminal(proxy_type="none"),
-                                probe=swanlab.Settings.Probe(hardware=False, runtime=False, requirements=False,
-                                                            conda=False, git=False, swanlab=False, monitor=False))
-    run = swanlab.init(project=project, workspace=workspace, name=name, config=metadata,
-                       log_dir=str(root / "swanlog"), mode=mode, settings=settings, **resume)
+    metadata.update(attempt_id=directory.name, job_id=launch["job_id"],
+                    start_round=launch["start_round"], start_stage=launch["start_stage"])
     try:
-        identity = {"id": run.id, "mode": run.mode, "project": project, "workspace": workspace}
-        if online_id and run.mode != "online":
-            identity["online_id"] = online_id
-        write(path, identity)
+        import swanlab
+
+        settings = swanlab.Settings(interactive=False, terminal=swanlab.Settings.Terminal(proxy_type="none"),
+                                   probe=swanlab.Settings.Probe(hardware=False, runtime=False, requirements=False,
+                                                               conda=False, git=False, swanlab=False, monitor=False))
+        run = swanlab.init(project=project, workspace=workspace, name=name, config=metadata,
+                           log_dir=str(directory / "swanlog"), mode=mode, settings=settings)
+    except Exception as error:
+        print(f"SwanLab initialization failed; local recording continues: {error}", file=sys.stderr)
+        yield None
+        return
+
+    finish = {}
+    try:
+        write(directory / "swanlab.json", {"id": run.id, "mode": run.mode, "project": project, "workspace": workspace})
         yield SwanLabReporter(run)
     except BaseException as error:
-        try:
-            run.finish(state="crashed", error=str(error))
-        except Exception as finish_error:
-            error.add_note(f"SwanLab finish failed: {finish_error}")
+        finish = {"state": "crashed", "error": type(error).__name__}
         raise
-    else:
-        run.finish()
+    finally:
+        try:
+            run.finish(**finish)
+        except Exception as error:
+            print(f"SwanLab finish failed: {error}", file=sys.stderr)

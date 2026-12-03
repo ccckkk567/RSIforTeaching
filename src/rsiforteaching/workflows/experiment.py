@@ -3,6 +3,7 @@ from pathlib import Path
 
 import yaml
 
+from rsiforteaching.attempts import attempt
 from rsiforteaching.config import required, run_dir
 from rsiforteaching.data.dataset import export_sft_dataset
 from rsiforteaching.evaluation.metrics import evaluation, read_evaluation, require_valid_report, summarize
@@ -29,17 +30,27 @@ def initialize(root, config):
           "version": 0, "reflections": 0, "consumed_reflections": 0, "consumed_memory": 0, "previous_dev": None})
 
 
+def scientific_config(config):
+    result = config.copy()
+    for section, fields in (("tracking", ("mode", "project", "workspace")), ("inference", ("startup_timeout",))):
+        values = {k: v for k, v in config.get(section, {}).items() if k not in fields}
+        if values or section != "tracking":
+            result[section] = values
+        else:
+            result.pop(section, None)
+    return result
+
+
 def open_run(config, resume):
     root = run_dir(config)
     if (root / "state.json").exists():
         if not resume:
             raise ValueError(f"Run already exists: {root}. Use --resume or choose another experiment name.")
         saved = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
-        if "tracking" not in saved and "tracking" in config:
-            # Runs created before tracking used the disabled defaults.
-            saved["tracking"] = {"mode": "disabled", "project": "RSIforTeaching", "workspace": None}
-        if saved != config:
+        if scientific_config(saved) != scientific_config(config):
             raise ValueError("Resume with the saved experiment configuration")
+    elif resume:
+        raise FileNotFoundError(f"Cannot resume without {root / 'state.json'}")
     else:
         initialize(root, config)
     return root
@@ -60,12 +71,14 @@ async def evaluate_student(root, config, split, n, checkpoint):
     return result
 
 
-async def run_teaching(root, config, n):
+async def run_teaching(root, config, n, service, checkpoint):
     from rsiforteaching.integrations.harbor import run_job
     learning = TeacherLearning(root, config) if config["method"] == "ours" else None
     try:
         if learning:
+            learning.recover_reflections(n)
             await learning.recover_pending_evolutions()
+        await service.activate(checkpoint)
         reports = await run_job(root, config, "teaching", n, learning)
     except BaseException as error:
         if learning:
@@ -87,13 +100,13 @@ def advance_round(root, config, n):
 
 
 async def run_experiment(root, config, stop_after=None, resume_training=False):
-    # Older runs may have advanced past an invalid baseline or teaching round.
-    for path in root.glob("evaluations/*/*/metrics.json"):
-        read_evaluation(path)
-    for path in root.glob("rollouts/*/result.json"):
-        require_valid_report(read(path))
-    with reporting(root, config) as reporter:
-        return await _run_stages(root, config, stop_after, resume_training, reporter)
+    with attempt(root, config):
+        for path in root.glob("evaluations/*/*/metrics.json"):
+            read_evaluation(path)
+        for path in root.glob("rollouts/*/result.json"):
+            require_valid_report(read(path))
+        with reporting(root, config) as reporter:
+            return await _run_stages(root, config, stop_after, resume_training, reporter)
 
 
 async def _run_stages(root, config, stop_after, resume_training, reporter):
@@ -106,7 +119,7 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 break
             dataset_path = root / "datasets" / f"round_{n:03}" / "dataset.json"
             checkpoint_path = root / "checkpoints" / f"round_{n:03}" / "checkpoint.json"
-            if stage in ("baseline", "teaching", "dev", "test"):
+            if stage in ("baseline", "dev", "test"):
                 await service.activate(current)
             publish_ready = False
             if stage == "baseline":
@@ -115,7 +128,7 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 advance_round(root, config, 0)
                 publish_ready = True
             elif stage == "teaching":
-                await run_teaching(root, config, n)
+                await run_teaching(root, config, n, service, current)
                 update(root, stage="export")
             elif stage == "export":
                 dataset = export_sft_dataset(root, config, n)
@@ -159,8 +172,8 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 publish_ready = True
             else:
                 raise ValueError(f"Unknown run stage {stage}")
-            if reporter and publish_ready:
-                reporter.publish(summarize(root))
+            if reporter and reporter.enabled and publish_ready:
+                reporter.publish(summarize(root), round_no=n, include_round=stage != "test", include_test=stage == "test")
             if stop_after == stage:
                 break
     finally:

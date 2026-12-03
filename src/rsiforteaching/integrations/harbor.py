@@ -2,7 +2,6 @@
 from pathlib import Path
 from uuid import uuid4
 
-import yaml
 from harbor.agents.base import BaseAgent
 from harbor.job import Job
 from harbor.models.job.config import JobConfig
@@ -16,8 +15,9 @@ from rsiforteaching.state import append, read, rows, write
 
 
 class RSIHarborAgent(BaseAgent):
-    def __init__(self, logs_dir, *, run_root, phase, output, **kwargs):
+    def __init__(self, logs_dir, *, run_root, phase, output, experiment_config, **kwargs):
         super().__init__(logs_dir=logs_dir, **kwargs)
+        self.config = experiment_config
         self.root, self.phase, self.output = Path(run_root), phase, Path(output)
 
     @staticmethod
@@ -31,7 +31,7 @@ class RSIHarborAgent(BaseAgent):
         """This host-side agent requires no task-container installation."""
 
     async def run(self, instruction, environment, context):
-        config = yaml.safe_load((self.root / "config.yaml").read_text(encoding="utf-8"))
+        config = self.config
         state = read(self.root / "state.json")
         directory = self.output / str(self.context_id)
         mode = config["method"] if self.phase == "teaching" else "base"
@@ -39,7 +39,7 @@ class RSIHarborAgent(BaseAgent):
         if mode != "base":
             from rsiforteaching.teacher.harness import Teacher, teaching_view
             view = teaching_view(self.root, config, mode)
-            teacher = Teacher(self.root, config, view)
+            teacher = Teacher(self.root, config, view, state["round"], self.context_id)
         write(directory / "task.json", {"instruction": instruction, "student": state["student"],
               "teacher_version": view["version"] if view else None,
               "memory_ids": [x["id"] for x in view["history"]] if view else [],
@@ -110,8 +110,10 @@ async def run_job(root, config, phase, round_no, learning=None):
             append(root / "demonstrations/index.jsonl", report)
             indexed.add(report["id"])
         reflection = directory / "reflection.json"
-        if learning and (not reflection.exists() or "experience_ids" not in read(reflection)):
-            learning.submit_reflection(report)
+        if learning:
+            saved = read(reflection) if reflection.exists() else {}
+            if "experience_ids" not in saved or "experiences" not in saved or "error" in saved:
+                learning.submit_reflection(report)
 
     for report in reports:
         after_teaching(report)
@@ -125,7 +127,7 @@ async def run_job(root, config, phase, round_no, learning=None):
         "jobs_dir": root / "harbor", "job_name": job_name, "tasks": [{"path": p} for p in remaining],
         "environment": config["benchmark"]["environment"], "n_concurrent_trials": options["concurrency"],
         "agents": [{"import_path": RSIHarborAgent.import_path(), "override_timeout_sec": options["timeout_sec"], "kwargs": {
-            "run_root": str(root), "phase": phase, "output": str(output)}}]}))
+            "experiment_config": config, "run_root": str(root), "phase": phase, "output": str(output)}}]}))
 
     aborting = False
 

@@ -1,11 +1,13 @@
 import asyncio
+from itertools import groupby
 from pathlib import Path
 
+from rsiforteaching.evaluation.metrics import require_valid_report
 from rsiforteaching.state import read, update, write
 from rsiforteaching.teacher.evolution import evolve
 from rsiforteaching.teacher.memory import Memory
-from rsiforteaching.teacher.reflection import reflect, rollout_evidence
-from rsiforteaching.teacher.skills import snapshot
+from rsiforteaching.teacher.reflection import generated, reflect, reflection_output, rollout_evidence
+from rsiforteaching.teacher.skills import Update, snapshot
 
 
 class TeacherLearning:
@@ -29,42 +31,132 @@ class TeacherLearning:
             path = Path(report["directory"]) / "reflection.json"
             drafts, source = await reflect(self.root, self.config, "rollout", rollout_evidence(report),
                 report["id"], report["round"], report["teacher_version"], path)
-            ids = self.memory.append(drafts, source)
-            write(path, {**read(path), "experience_ids": ids})
+            self._commit_reflection(path, read(path), drafts, source)
             state = read(self.root / "state.json")
-            update(self.root, reflections=state["reflections"] + 1)
             if self.worker is None or self.worker.done():
-                if not self.failure and state["reflections"] + 1 - state["consumed_reflections"] >= self.batch:
+                if not self.failure and state["reflections"] - state["consumed_reflections"] >= self.batch:
                     self.worker = asyncio.create_task(self._batches())
 
-    async def recover_pending_evolutions(self):
+    def _commit_reflection(self, path, record, drafts, source):
         state = read(self.root / "state.json")
+        index = record.get("reflection_index")
+        if index is None:
+            index = record["reflection_index"] = state["reflections"] + 1
+            write(path, record)
+        if index > state["reflections"] + 1 or index < 1:
+            raise ValueError(f"{path}: inconsistent reflection index {index}")
+        ids = self.memory.append_once(drafts, source)
+        if "experience_ids" in record and ids != record["experience_ids"]:
+            raise ValueError(f"{path}: inconsistent experience IDs")
+        if "experience_ids" not in record:
+            write(path, {**record, "experience_ids": ids})
+        if index > state["reflections"]:
+            update(self.root, reflections=index)
+
+    def recover_reflections(self, round_no):
+        pending = []
+        for result in (self.root / "rollouts").glob("*/result.json"):
+            report = read(result)
+            if report["round"] != round_no or report["phase"] != "teaching":
+                continue
+            require_valid_report(report)
+            path = result.with_name("reflection.json")
+            if not path.exists():
+                continue
+            record = read(path)
+            if not generated(record):
+                continue
+            index = record.get("reflection_index")
+            if index is None and "experience_ids" in record:
+                continue  # Completed under the older, unnumbered format.
+            if (record["source_type"], record["source_id"], record["round"]) != ("rollout", report["id"], round_no):
+                raise ValueError(f"{path}: reflection source disagrees with its result")
+            pending.append((index, path, record))
+        committed = read(self.root / "state.json")["reflections"]
+        numbered = set()
+        for index, path, record in sorted(pending, key=lambda item: (item[0] is None, item[0])):
+            if index is not None:
+                if index in numbered:
+                    raise ValueError(f"{path}: duplicate reflection index {index}")
+                numbered.add(index)
+                if index <= committed and "experience_ids" in record:
+                    continue
+            self._commit_reflection(path, record, *reflection_output(record))
+
+    def _verify_evolution(self, path, record):
+        before = record["version_before"]
+        change = Update.model_validate(record["update"])
+        edited = bool(change.writes or change.edits or change.deletes)
+        after = before + int(edited)
+        if (record["version_after"] != after or edited != (record["status"] == "adopted")
+                or not snapshot(self.root, before).is_dir() or not snapshot(self.root, after).is_dir()):
+            raise ValueError(f"{path}: inconsistent published Skills version")
+        source = {"source_type": "evolution", "source_id": path.stem, "round": record["round"],
+                  "source_teacher_version": before, "adopted_version": after}
+        ids = self.memory.prefix_ids(change.experiences, source)
+        if len(ids) != len(change.experiences) or ids != record["experience_ids"]:
+            raise ValueError(f"{path}: incomplete Evolution Memory")
+
+    async def recover_pending_evolutions(self, *, feedback=False):
+        state = read(self.root / "state.json")
+        cursor = state["consumed_memory"], state["consumed_reflections"]
         version = state["version"]
-        if snapshot(self.root, version + 1).parent.exists():
-            raise ValueError(f"Skills v{version + 1:03} already exists beyond saved version {version}")
-        start = state["consumed_memory"], state["consumed_reflections"]
         position = self.memory.position
-        pending = None
-        retry_of = None
+        records = []
         for path in sorted((self.root / "evolution").glob("evolution_*.json")):
             record = read(path)
-            if record["round"] != state["round"]:
-                continue
-            end = record["memory_through"], record["reflection_through"]
-            if end[0] <= start[0] and end[1] <= start[1]:
-                continue
-            if (record["status"] != "failed" or record["version_before"] != version
-                    or (record["memory_after"], record["reflection_after"]) != start
-                    or not start[0] <= end[0] <= position
-                    or not start[1] <= end[1] <= state["reflections"]):
-                raise ValueError(f"{path}: recorded interval or version disagrees with state at {start}, v{version}")
-            interval = (record["trigger"], *end)
-            if pending is not None and interval != pending:
-                raise ValueError(f"{path}: retry interval {interval} conflicts with {retry_of}: {pending}")
-            pending, retry_of = interval, path.stem
-        if pending is not None:
-            await self._once(*pending, retry_of=retry_of)
-        await self._consume_batches()
+            if record["round"] == state["round"]:
+                records.append((path, record))
+
+        def interval(item):
+            r = item[1]
+            return (r["trigger"], r["version_before"], (r["memory_after"], r["reflection_after"]),
+                    (r["memory_through"], r["reflection_through"]))
+
+        pending = None
+        feedback_done = False
+        for (trigger, old_version, start, end), attempts in groupby(records, key=interval):
+            group = list(attempts)
+            path, last = group[-1]
+            if (pending or not 0 <= start[0] <= end[0] <= position
+                    or not 0 <= start[1] <= end[1] <= state["reflections"]):
+                raise ValueError(f"{path}: conflicting Evolution intervals")
+            for i, (attempt_path, record) in enumerate(group):
+                if i and record.get("retry_of") != group[i - 1][0].stem:
+                    raise ValueError(f"{attempt_path}: inconsistent retry origin")
+                if record["status"] in ("failed", "running", "interrupted"):
+                    if self.memory.from_source("evolution", attempt_path.stem):
+                        raise ValueError(f"{attempt_path}: unfinished Evolution has published Memory")
+                elif i != len(group) - 1 or record["status"] not in ("adopted", "no_op"):
+                    raise ValueError(f"{attempt_path}: unexpected Evolution status {record['status']}")
+            if last["status"] in ("adopted", "no_op"):
+                after = last["version_after"]
+                if end[0] <= cursor[0] and end[1] <= cursor[1] and after <= version:
+                    if trigger == "student_learning":
+                        self._verify_evolution(path, last)
+                        feedback_done = True
+                    continue
+                if start != cursor or old_version != version:
+                    raise ValueError(f"{path}: terminal Evolution does not follow saved state")
+                self._verify_evolution(path, last)
+                cursor, version = end, after
+                update(self.root, version=version, consumed_memory=end[0], consumed_reflections=end[1])
+                feedback_done |= trigger == "student_learning"
+            else:
+                if start != cursor or old_version != version:
+                    raise ValueError(f"{path}: unfinished Evolution does not follow saved state")
+                pending = trigger, end, path.stem
+
+        for directory in (self.root / "harness_versions").glob("v[0-9]*"):
+            if directory.name[1:].isdigit() and int(directory.name[1:]) > version:
+                raise ValueError(f"{directory}: unexplained Skills version beyond v{version:03}")
+        if pending:
+            trigger, end, retry_of = pending
+            await self._once(trigger, *end, retry_of=retry_of)
+            feedback_done |= trigger == "student_learning"
+        if not feedback:
+            await self._consume_batches()
+        return feedback_done
 
     async def _once(self, trigger, through=None, completed=None, retry_of=None):
         state = read(self.root / "state.json")
@@ -106,9 +198,12 @@ class TeacherLearning:
     async def learn_from_student(self, feedback):
         n = feedback["round"]
         path = self.root / "evaluations" / "dev" / f"learning_{n:03}.json"
-        if not path.exists() or "experience_ids" not in read(path):
+        if await self.recover_pending_evolutions(feedback=True):
+            return
+        saved = read(path) if path.exists() else {}
+        if not generated(saved) or "experience_ids" not in saved:
             drafts, source = await reflect(self.root, self.config, "student_learning", feedback,
                                           f"dev_round_{n:03}", n, feedback["teacher_versions"], path)
-            ids = self.memory.append(drafts, source)
+            ids = self.memory.append_once(drafts, source)
             write(path, {**read(path), "experience_ids": ids})
         await self._once("student_learning")

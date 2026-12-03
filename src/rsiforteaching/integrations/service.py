@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from rsiforteaching.attempts import current_attempt
 from rsiforteaching.config import required
 from rsiforteaching.integrations.inference import student_connection
 
@@ -43,9 +44,9 @@ class StudentService:
             self.proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.STDOUT, start_new_session=True, limit=1024 * 1024)
         ready = asyncio.get_running_loop().create_future()
+        log_path = current_attempt.get() / "inference.log"
+        print(f"Starting student inference: {log_path}", flush=True)
         async def consume():
-            log_path = self.root / "logs/inference.log"
-            log_path.parent.mkdir(parents=True, exist_ok=True)
             try:
                 with log_path.open("ab") as log:
                     async for line in self.proc.stdout:

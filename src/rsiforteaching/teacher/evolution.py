@@ -1,3 +1,5 @@
+import asyncio
+
 from rsiforteaching.state import read, write
 from rsiforteaching.teacher.harness import Teacher
 from rsiforteaching.teacher.skills import Update, apply_update, load_skills
@@ -10,7 +12,6 @@ async def evolve(root, config, memory, state, through, completed, trigger, retry
     version, after = state["version"], state["consumed_memory"]
     history = memory.history(after, config["learning"]["history_chars"])
     view = {"version": version, "skills": load_skills(root, version), "history": history}
-    teacher = Teacher(root, config, view)
     changes = []
     for path in prior:
         item = read(path)
@@ -21,10 +22,13 @@ async def evolve(root, config, memory, state, through, completed, trigger, retry
               "memory_through": through, "reflection_after": state["consumed_reflections"],
               "reflection_through": completed, "history_ids": [r["id"] for r in history], "attempts": []}
     path = directory / f"evolution_{number:06}.json"
+    teacher = Teacher(root, config, view, state["round"], path.stem)
     settings = config["teacher"]
     record["max_tokens"] = settings.get("evolution_max_tokens", settings["sampling"]["max_tokens"])
     if retry_of is not None:
         record["retry_of"] = retry_of
+    record["status"] = "running"
+    write(path, record)
     try:
         for attempt in range(1 + config["learning"]["corrections"]):
             call = {}
@@ -35,6 +39,7 @@ async def evolve(root, config, memory, state, through, completed, trigger, retry
                 adopted = apply_update(root, version, update)
             except (ValueError, OSError, KeyError, TypeError) as error:
                 call["error"] = str(error)
+                write(path, record)
                 if attempt == config["learning"]["corrections"]:
                     raise
                 data["correction"] = {"base_version": version, "previous_update_applied": False,
@@ -47,6 +52,9 @@ async def evolve(root, config, memory, state, through, completed, trigger, retry
             record["experience_ids"] = memory.append(update.experiences, source)
             return adopted
         raise ValueError("corrections must be nonnegative")
+    except asyncio.CancelledError:
+        record["status"] = "interrupted"
+        raise
     except Exception as error:
         record.update(status="failed", error=str(error))
         raise
