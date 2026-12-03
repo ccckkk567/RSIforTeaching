@@ -26,7 +26,12 @@ class Teacher:
         self.session = []
 
     async def call(self, purpose, messages, tools=()):
-        reply = await generate(self.config["teacher"], messages, tools)
+        config = self.config["teacher"]
+        if purpose == "evolution":
+            sampling = config["sampling"]
+            budget = config.get("evolution_max_tokens", sampling["max_tokens"])
+            config = {**config, "sampling": {**sampling, "max_tokens": budget}}
+        reply = await generate(config, messages, tools)
         append(self.root / "logs/teacher_calls.jsonl", {"purpose": purpose, "version": self.view["version"],
                "usage": reply.usage, "issue": reply.issue})
         return reply

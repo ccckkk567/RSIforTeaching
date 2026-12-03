@@ -64,6 +64,8 @@ async def run_teaching(root, config, n):
     from rsiforteaching.integrations.harbor import run_job
     learning = TeacherLearning(root, config) if config["method"] == "ours" else None
     try:
+        if learning:
+            await learning.recover_pending_evolutions()
         reports = await run_job(root, config, "teaching", n, learning)
     except BaseException as error:
         if learning:

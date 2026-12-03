@@ -54,7 +54,11 @@ A file may receive multiple edits, but must not be assigned to conflicting opera
 
 The complete update is applied to the current skill snapshot. A successfully applied update becomes the skill collection for future use.
 
-If a previous update was invalid, return a complete corrected update based on the original snapshot, rather than a partial correction to the failed update.
+The supplied `skills` are the authoritative starting snapshot. A failed proposal in
+`correction.previous_output` was never published. Copy each edit's `old_text` from
+the supplied file, accounting for earlier edits in this update. If an exact edit is
+unsuitable, put the complete file in `writes` and remove edits for that file. Return the
+complete corrected update.
 
 # Learning from Evolution
 

@@ -1,9 +1,14 @@
 """Run pinned Harbor Singularity trials against local task images."""
 import os
 import re
+import shlex
 from pathlib import Path
 
-from harbor.environments.singularity.singularity import SingularityEnvironment, SingularityOptions
+import httpx
+from harbor.environments.base import ExecResult
+from harbor.environments.singularity.singularity import (
+    MemoryLimitExceededError, SingularityEnvironment, SingularityOptions,
+)
 
 
 def resolve_sif(environment_dir: Path, sif_root: Path, docker_image: str | None) -> Path:
@@ -45,3 +50,35 @@ class LocalSIFEnvironment(SingularityEnvironment):
     @property
     def _docker_image(self) -> str:
         return str(resolve_sif(self.environment_dir, self.options.sif_root, self.task_env_config.docker_image))
+
+    # Adapted from Harbor cf4bd004, Copyright 2025 NVIDIA Corporation & Affiliates (Apache-2.0).
+    async def exec(self, command: str, cwd: str | None = None, env: dict[str, str] | None = None,
+                   timeout_sec: int | None = None, user: str | int | None = None) -> ExecResult:
+        if timeout_sec is not None:
+            return await super().exec(command, cwd=cwd, env=env, timeout_sec=timeout_sec, user=user)
+        if not self._http_client or not self._server_port:
+            raise RuntimeError("Singularity environment not started")
+        if self._memory_limit_exceeded:
+            raise MemoryLimitExceededError(self._memory_limit_exceeded)
+
+        user = self._resolve_user(user)
+        if user is not None:
+            user_arg = f"$(getent passwd {user} | cut -d: -f1)" if isinstance(user, int) else shlex.quote(user)
+            command = f"su {user_arg} -s /bin/bash -c {shlex.quote(command)}"
+        try:
+            response = await self._http_client.post(
+                f"http://localhost:{self._server_port}/exec",
+                json={"command": command, "cwd": cwd, "env": self._merge_env(env), "timeout_sec": None},
+                timeout=httpx.Timeout(600.0, read=None),
+            )
+            response.raise_for_status()
+        except (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError):
+            if self._memory_limit_exceeded:
+                raise MemoryLimitExceededError(self._memory_limit_exceeded)
+            raise
+        result = response.json()
+        reply = ExecResult(stdout=result.get("stdout"), stderr=result.get("stderr"),
+                           return_code=result.get("return_code", 1))
+        if reply.return_code:
+            self.logger.debug(f"Command exited with rc={reply.return_code}: {reply.stderr or reply.stdout or '<no output>'}")
+        return reply

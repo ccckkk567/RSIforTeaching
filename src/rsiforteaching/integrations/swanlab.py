@@ -111,7 +111,7 @@ def reporting(root, config):
         "training": ("micro_batch_size", "optimizer", "lr_decay_style", "min_lr", "lr_warmup_fraction",
                      "weight_decay", "adam_beta1", "adam_beta2", "clip_grad", "attention_dropout", "hidden_dropout", "bf16"),
         "student_settings": ("context_length", "generation", "preserve_history_cot"),
-        "teacher_settings": ("context_length", "sampling"),
+        "teacher_settings": ("context_length", "sampling", "evolution_max_tokens"),
         "evaluation": ("max_steps", "timeout_sec", "command_timeout_sec", "concurrency"),
         "learning": ("batch", "reflection_concurrency"),
     }.items():

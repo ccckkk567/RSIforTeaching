@@ -113,3 +113,15 @@ rsiforteaching summarize --run-dir "$RUN" --swanlab
 swanlab sync /path/to/swanlog/run-directory
 swanlab sync /path/to/swanlog/run-directory --id EXISTING_RUN_ID
 ```
+
+### 2026-12-03 正式 SWE 实验恢复
+
+LocalSIF 对无显式命令时限的请求交由外层 deadline 限制读取时间，使长时间 verifier 可以用足任务预算。
+Evolution 单次输出上限增至 32768，纠错时使用原始 Skills 快照、未采纳的提案和具体错误。
+teaching 恢复先重试失败记录的原输入区间，再处理达到阈值的积压。失败任务从完整 trial 重跑。
+修复可能改变生成成本、更新内容和后续任务使用的 Teacher 版本。
+
+对已停止的两个正式 run 分别运行 `scripts/setup/migrate_evolution_budget.py`，
+传入各自原有的 `--config`、`--local` 和 `--method ours`。脚本备份原配置，
+在 `logs/evolution-repair.json` 记录分界。两组都迁移成功后按原配置执行 `run --resume`；
+已有有效评分、经验和 SwanLab run ID 将继续使用。
