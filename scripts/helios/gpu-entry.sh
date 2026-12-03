@@ -22,7 +22,9 @@ IFS=, read -ra devices <<< "${CUDA_VISIBLE_DEVICES:?Slurm did not set GPU visibi
 gpu_home=$(mktemp -d "/tmp/rsi-gpu-home-${RSI_GPU_COMPONENT}.${SLURM_STEP_ID}.XXXXXXXX")
 trap 'rm -rf -- "$gpu_home" || echo "Could not clean GPU HOME: $gpu_home" >&2' EXIT
 export APPTAINERENV_HOME=/home/rsi
-opts=(--nv --cleanenv --containall --no-mount hostfs,bind-paths --home "$gpu_home:/home/rsi" --pwd "$PWD")
+opts=(--nv --cleanenv --containall --no-mount hostfs,bind-paths --home "$gpu_home:/home/rsi")
+container_pwd=$PWD
+command=(/opt/sglang/bin/python)
 # A logical DATA path and its GROUP target may both occur in the saved config.
 bind_dir() {
     local path=$1 mode=$2 real
@@ -39,11 +41,23 @@ else bind_dir "$RSI_MODEL" ro; fi
 case $role in
     inference) ;;
     training)
-        bind_dir "$RSI_SLIME" ro
-        bind_dir "$RSI_MEGATRON" ro
-        [[ -d $RSI_ARM_ENV ]] || { echo "Missing ARM training environment: $RSI_ARM_ENV" >&2; exit 1; }
-        opts+=(--bind "$RSI_ARM_ENV:/opt/sglang:ro")
-        export APPTAINERENV_PYTHONPATH="$RSI_SLIME:$RSI_MEGATRON"
+        if [[ -d $RSI_ARM_ENV ]]; then
+            bind_dir "$RSI_SLIME" ro
+            bind_dir "$RSI_MEGATRON" ro
+            opts+=(--bind "$RSI_ARM_ENV:/opt/sglang:ro")
+            export APPTAINERENV_PYTHONPATH="$RSI_SLIME:$RSI_MEGATRON"
+        elif [[ $RSI_ARM_ENV == *.img && -f $RSI_ARM_ENV && -r $RSI_ARM_ENV ]]; then
+            opts+=(--mount "type=bind,src=$RSI_ARM_ENV,dst=/opt/sglang,image-src=/env,ro")
+            container_pwd=/opt/sglang/rsi-src/slime
+            export APPTAINERENV_PYTHONPATH="$container_pwd"
+            command=(/bin/sh -c '
+                export LD_LIBRARY_PATH="/opt/sglang/lib/python3.12/site-packages/nvidia/nccl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+                exec /opt/sglang/bin/python "$@"
+            ' rsi-training)
+        else
+            echo "Missing ARM training environment: $RSI_ARM_ENV" >&2
+            exit 1
+        fi
         # One fresh local Ray runtime, with a private container /tmp and driver.
         export APPTAINERENV_RAY_ADDRESS=local APPTAINERENV_RAY_TMPDIR=/tmp
         ;;
@@ -62,4 +76,4 @@ if [[ -v RSI_KEY_ARG_INDEX ]]; then
     argv[RSI_KEY_ARG_INDEX]=$RSI_ARM_API_KEY
     unset RSI_ARM_API_KEY RSI_KEY_ARG_INDEX
 fi
-apptainer exec "${opts[@]}" "$RSI_ARM_SIF" /opt/sglang/bin/python "${argv[@]}"
+apptainer exec "${opts[@]}" --pwd "$container_pwd" "$RSI_ARM_SIF" "${command[@]}" "${argv[@]}"
