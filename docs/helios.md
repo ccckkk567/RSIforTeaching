@@ -163,3 +163,11 @@ bash scripts/helios/submit.sh run --config "$CFG" --local "$H5" --method ours
 0.8B 和 4B 分别使用 `configs/deployments/helios/formal-swebench-0.8B.yaml` 和 `configs/deployments/helios/formal-swebench-4B.yaml`，通过现有异构提交入口执行完整 `ours`。提交时显式设置正式作业时限。两个实验从各自的原始 HF 权重、seed Skills 和完整第 0 轮 Dev64 baseline 开始。旧实验目录保留作诊断记录。
 
 每个 Sandbox 使用镜像内的 Python 离线安装 Harbor 控制服务，再运行任务的 setup hook 和 Harbor 原版服务。CPU 作业日志和各 GPU Step 记录位于现有 Helios 日志目录。
+
+### 12 月 3 日续跑
+
+确认本批两个 run 的作业都已退出，更新 `hpc/helios`。在现有 x86 环境中分别以
+`configs/experiments/swebench-<size>.yaml` 为 `--config`，本节对应的部署文件为
+`--local`，执行 `scripts/setup/migrate_evolution_budget.py --method ours` 的单字段迁移。
+两组迁移完成后分别通过原 CPU + GH200 提交入口执行 `run --resume`，时限设为 48 小时。
+原任务目录和 SIF 可直接复用。预算、恢复顺序和迁移记录见 [实验说明](experiments.md)。

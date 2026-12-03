@@ -3,7 +3,7 @@ from rsiforteaching.teacher.harness import Teacher
 from rsiforteaching.teacher.skills import Update, apply_update, load_skills
 
 
-async def evolve(root, config, memory, state, through, completed, trigger):
+async def evolve(root, config, memory, state, through, completed, trigger, retry_of=None):
     directory = root / "evolution"
     prior = sorted(directory.glob("evolution_*.json"))
     number = len(prior) + 1
@@ -21,6 +21,10 @@ async def evolve(root, config, memory, state, through, completed, trigger):
               "memory_through": through, "reflection_after": state["consumed_reflections"],
               "reflection_through": completed, "history_ids": [r["id"] for r in history], "attempts": []}
     path = directory / f"evolution_{number:06}.json"
+    settings = config["teacher"]
+    record["max_tokens"] = settings.get("evolution_max_tokens", settings["sampling"]["max_tokens"])
+    if retry_of is not None:
+        record["retry_of"] = retry_of
     try:
         for attempt in range(1 + config["learning"]["corrections"]):
             call = {}
@@ -33,7 +37,8 @@ async def evolve(root, config, memory, state, through, completed, trigger):
                 call["error"] = str(error)
                 if attempt == config["learning"]["corrections"]:
                     raise
-                data["correction"] = {"previous_output": call.get("raw"), "error": str(error)}
+                data["correction"] = {"base_version": version, "previous_update_applied": False,
+                                      "previous_output": call.get("raw"), "error": str(error)}
                 continue
             record.update(status="no_op" if adopted == version else "adopted",
                           update=update.model_dump(), version_after=adopted)
