@@ -16,6 +16,7 @@ inference:
   tp: 1
   bind_host: 0.0.0.0
   readiness: log-and-http
+  startup_timeout: 1800
   extra_args: [--attention-backend, triton, --mm-attention-backend, triton_attn]
 training:
   slime_path: /net/scratch/hscra/plgrid/plgrunqilin/fat01/runtimes/slime
