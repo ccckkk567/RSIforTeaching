@@ -92,11 +92,11 @@ async def run_teaching(root, config, n, service, checkpoint):
     return reports
 
 
-def advance_round(root, config, n):
+def advance_round(root, config, n, **fields):
     if n < config["rounds"] and config["method"] != "base":
-        update(root, stage="teaching", round=n + 1)
+        update(root, stage="teaching", round=n + 1, **fields)
     else:
-        update(root, stage="test")
+        update(root, stage="test", **fields)
 
 
 async def run_experiment(root, config, stop_after=None, resume_training=False):
@@ -124,8 +124,7 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
             publish_ready = False
             if stage == "baseline":
                 await evaluate_student(root, config, "dev", 0, current)
-                update(root, previous_dev=0)
-                advance_round(root, config, 0)
+                advance_round(root, config, 0, previous_dev=0)
                 publish_ready = True
             elif stage == "teaching":
                 await run_teaching(root, config, n, service, current)
@@ -151,8 +150,7 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 if state["method"] == "ours":
                     update(root, stage="feedback")
                 else:
-                    update(root, previous_dev=n)
-                    advance_round(root, config, n)
+                    advance_round(root, config, n, previous_dev=n)
                     publish_ready = True
             elif stage == "feedback":
                 def dev(i):
@@ -163,8 +161,7 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                             "training": read(checkpoint_path), "dataset": data, "teacher_versions": versions}
                 write(root / "evaluations/dev" / f"feedback_{n:03}.json", feedback)
                 await TeacherLearning(root, config).learn_from_student(feedback)
-                update(root, previous_dev=n)
-                advance_round(root, config, n)
+                advance_round(root, config, n, previous_dev=n)
                 publish_ready = True
             elif stage == "test":
                 await evaluate_student(root, config, "test", n, current)
