@@ -93,8 +93,6 @@ async def run_experiment(root, config, stop_after=None, resume_training=False):
     for path in root.glob("rollouts/*/result.json"):
         require_valid_report(read(path))
     with reporting(root, config) as reporter:
-        if reporter:
-            reporter.publish(summarize(root))
         return await _run_stages(root, config, stop_after, resume_training, reporter)
 
 
