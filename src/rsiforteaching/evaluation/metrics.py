@@ -58,7 +58,7 @@ def _round(n):
         "round": n, "student_performance": {"dev": None, "test": None},
         "teaching": dict(total=0, passed=0, failed=0, invalid=0, demonstrations=0),
         "behavior": {"counts": dict.fromkeys(SOURCES, 0), "expert_responses": 0},
-        "teacher_evolution": dict(experiences=0, evolutions=0, adopted=0, no_op=0, failed=0,
+        "teacher_evolution": dict(experiences=0, evolutions=0, adopted=0, no_op=0, failed=0, running=0, interrupted=0,
                                   versions_used=Counter()),
         "data": None, "training": None, "usage": {},
     }
@@ -148,8 +148,10 @@ def summarize(root):
             entry = bucket(trial["round"]) if trial is not None else None
             count_log(log.parent, entry, batch.parent.name)
 
-    for call in rows(root / "logs/teacher_calls.jsonl"):
-        _count(usages, "teacher." + call["purpose"], call)
+    logs = root / "logs"
+    for path in [logs / "teacher_calls.jsonl", *sorted(logs.glob("attempts/*/teacher_calls.jsonl"))]:
+        for call in rows(path):
+            _count(usages, "teacher." + call["purpose"], call)
     demo_ids = {}
     teaching_successes = 0
     for demo in rows(root / "demonstrations/index.jsonl"):
@@ -163,7 +165,9 @@ def summarize(root):
     for pattern in ("rollouts/*/reflection.json", "evaluations/dev/learning_*.json"):
         for path in root.glob(pattern):
             reflection = read(path)
-            _count(bucket(reflection["round"])["usage"], "teacher.reflection", reflection["call"])
+            ledger = bucket(reflection["round"])["usage"]
+            for attempt in [*reflection.get("previous_attempts", []), reflection]:
+                _count(ledger, "teacher.reflection", attempt["call"])
     evolutions = []
     for path in sorted(root.glob("evolution/evolution_*.json")):
         record = read(path)

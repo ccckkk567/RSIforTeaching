@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+from rsiforteaching.attempts import current_attempt, utc_now
 from rsiforteaching.integrations.tinker import generate
 from rsiforteaching.state import append, read
 from rsiforteaching.teacher.inputs import teacher_reply_view
@@ -20,7 +21,9 @@ def teaching_view(root, config, method):
 
 
 class Teacher:
-    def __init__(self, root, config, view):
+    def __init__(self, root, config, view, round_no, source_id):
+        self.round = round_no
+        self.source_id = str(source_id)
         self.root, self.config, self.view = root, config, view
         self.prompts = Path(config["assets"]) / "teacher/seed/prompts"
         self.session = []
@@ -32,7 +35,9 @@ class Teacher:
             budget = config.get("evolution_max_tokens", sampling["max_tokens"])
             config = {**config, "sampling": {**sampling, "max_tokens": budget}}
         reply = await generate(config, messages, tools)
-        append(self.root / "logs/teacher_calls.jsonl", {"purpose": purpose, "version": self.view["version"],
+        directory = current_attempt.get()
+        append(directory / "teacher_calls.jsonl", {"purpose": purpose, "version": self.view["version"],
+               "time": utc_now(), "attempt_id": directory.name, "round": self.round, "source_id": self.source_id,
                "usage": reply.usage, "issue": reply.issue})
         return reply
 

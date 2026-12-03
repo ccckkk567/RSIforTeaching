@@ -2,6 +2,7 @@ import asyncio
 import time
 from pathlib import Path
 
+from rsiforteaching.attempts import current_attempt
 from rsiforteaching.config import required
 from rsiforteaching.state import read, write
 
@@ -24,8 +25,8 @@ async def train_student(root, config, dataset, n, resume=False):
     tracker = save / "latest_checkpointed_iteration.txt"
     if resume and not tracker.is_file():
         raise ValueError(f"No same-round checkpoint at {save}")
-    if not resume and save.exists() and any(save.iterdir()):
-        raise ValueError("Existing same-round checkpoint. Use --resume-training for a saved iteration.")
+    if not resume and any(p != save or not save.is_dir() or any(save.iterdir()) for p in directory.iterdir()):
+        raise ValueError(f"Existing training artifacts in {directory}. Use --resume-training with a saved iteration.")
     batch = train["batch"]
     if batch < 1 or dataset["samples"] < batch:
         raise ValueError("Training batch must fit the nonempty dataset")
@@ -54,10 +55,12 @@ async def train_student(root, config, dataset, n, resume=False):
             raise FileNotFoundError(f"Missing same-round dataset cursor: {cursor}")
         cmd.extend(["--start-rollout-id", str(step + 1)])
     start = time.monotonic()
-    with (directory / "train.log").open("ab") as log:
+    log_path = current_attempt.get() / f"train-round-{n:03}.log"
+    print(f"Starting training: {log_path}", flush=True)
+    with log_path.open("ab") as log:
         proc = await asyncio.create_subprocess_exec(*cmd, cwd=repo, stdout=log, stderr=asyncio.subprocess.STDOUT)
         if await proc.wait():
-            raise RuntimeError(f"slime exited {proc.returncode}. See {directory / 'train.log'}")
+            raise RuntimeError(f"slime exited {proc.returncode}. See {log_path}")
     step = int(tracker.read_text().strip())
     model = directory / f"hf_{step}"
     if not (save / f"iter_{step:07d}").is_dir() or not (model / "config.json").is_file() or not any(model.glob("*.safetensors")):

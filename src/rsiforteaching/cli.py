@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import yaml
 
+from rsiforteaching.attempts import attempt
 from rsiforteaching.config import load_config, run_dir
 from rsiforteaching.evaluation.metrics import summarize
 from rsiforteaching.integrations.service import StudentService
@@ -25,8 +26,9 @@ async def dispatch(args):
             if args.swanlab:
                 config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
                 config["tracking"] = {**config.get("tracking", {}), "mode": "online"}
-                with redirect_stdout(sys.stderr), reporting(root, config) as reporter:
-                    reporter.publish(summary)
+                with redirect_stdout(sys.stderr), attempt(root, config, "summary"), reporting(root, config) as reporter:
+                    if reporter:
+                        reporter.publish(summary)
             summaries.append(summary)
         return summaries
     if args.command in ("train", "export-sft"):
@@ -42,15 +44,20 @@ async def dispatch(args):
         config["method"], config["student"]["model_path"] = "base", str(Path(args.checkpoint).resolve(strict=True))
         root = run_dir(config) / "standalone" / uuid4().hex
         initialize(root, config)
-        service = StudentService(root, config)
-        try:
-            await service.activate(config["student"]["model_path"])
-            return {"run": str(root), **await evaluate_student(root, config, args.split, 0, service.active)}
-        finally:
-            await service.stop()
+        with attempt(root, config, "evaluate"):
+            service = StudentService(root, config)
+            try:
+                await service.activate(config["student"]["model_path"])
+                return {"run": str(root), **await evaluate_student(root, config, args.split, 0, service.active)}
+            finally:
+                await service.stop()
     if args.command == "teach" and config["method"] == "base":
         raise ValueError("base has no teaching stage")
+    if args.resume_training and not args.resume:
+        raise ValueError("--resume-training requires --resume")
     root = open_run(config, args.resume)
+    if args.resume_training and read(root / "state.json")["stage"] != "train":
+        raise ValueError("--resume-training requires an interrupted train stage")
     if args.command == "teach" and read(root / "state.json")["stage"] not in ("baseline", "teaching"):
         raise ValueError("teach starts at baseline or teaching")
     return await run_experiment(root, config, "teaching" if args.command == "teach" else None, args.resume_training)

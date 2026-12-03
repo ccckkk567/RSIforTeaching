@@ -97,31 +97,12 @@ bash scripts/hpc/run.sh configs/experiments/swebench-0.8B.yaml configs/local/hpc
 
 SwanLab 以 round 为 step，baseline dev 为 step 0。完成教学轮次后发布该轮的成功率、示范数、响应计数和占比、适用的 Teacher 演化计数、SFT 样本数、训练耗时和各角色已记录的 token 数。Ours 等到学习反馈及其演化结束。零样本轮在工作流跳过训练后发布。最终 test 使用独立指标名，可与最后一轮 dev 共用 step，并附上已知的全局 Teacher token 总量。Base 只记录评估及其用量。缺失的评估、训练和无分母的占比会略过。公开上报内容为实验参数与标量，原始轨迹、模型输出、Experience 和 Skills 留在 run 目录。硬件、环境、Git 和终端日志自动采集均关闭。
 
-### 续跑与导入
+### 续跑与独立运行日志
 
-online 实验标识保存在 `logs/swanlab.json`。工作流续跑时先按序补交完整轮次，再继续当前阶段。SwanLab 按指标名判断 step，同一指标已有的历史点无法用普通 log 覆盖。分阶段停止会结束该次 SDK 会话。
+实验根目录保存初始配置、阶段、科研轨迹、经验、Skills、评估和 checkpoint。每次启动的运行日志放在 `logs/attempts/<attempt>/`，其中 `attempt.json` 记录起止状态，`effective_config.yaml` 记录实际配置。推理服务写入 `inference.log`，每次 Teacher 返回写入 `teacher_calls.jsonl`，训练写入 `train-round-NNN.log`。checkpoint 的 seconds 只计最后一次成功的训练调用；中断的训练输出保存在各自的日志中。
 
-旧结果（含独立 evaluate）可显式在线导入。该命令只在内存中启用 online，保留原 config.yaml，继续输出 JSON。多个目录依次发布到各自的实验。
+已有 state 的实验使用 `--resume`。可更换 tracking 的 mode、project、workspace 和 inference.startup_timeout。缺少 state 或其他配置有差异时，续跑会报告错误。在 train 阶段恢复同轮已保存的训练迭代及匹配的数据游标时，同时指定 `--resume-training`。独立的 train 命令也支持同轮恢复。
 
-```bash
-rsiforteaching summarize --run-dir "$RUN" --swanlab
-```
+教学恢复先按完成编号补齐本轮已生成的 Reflection，再处理冻结的 Evolution 区间、版本和消费位置，最后激活 Student 并继续未完成任务。已有有效结果和 checkpoint 继续复用；缺少有效评分的任务重跑整个 trial。基础设施失败保留诊断记录。未完成更新留下无法解释的 Skills 或 Memory 时，流程会报告矛盾并保留现场。
 
-`tracking.mode: offline` 使用本地 `swanlog`，每次初始化会产生独立记录段。SDK 因网络情况转为离线时，可用原生同步命令发送该段。指定目标实验时使用已有 ID。
-
-```bash
-swanlab sync /path/to/swanlog/run-directory
-swanlab sync /path/to/swanlog/run-directory --id EXISTING_RUN_ID
-```
-
-### 2026-12-03 正式 SWE 实验恢复
-
-LocalSIF 对无显式命令时限的请求交由外层 deadline 限制读取时间，使长时间 verifier 可以用足任务预算。
-Evolution 单次输出上限增至 32768，纠错时使用原始 Skills 快照、未采纳的提案和具体错误。
-teaching 恢复先重试失败记录的原输入区间，再处理达到阈值的积压。失败任务从完整 trial 重跑。
-修复可能改变生成成本、更新内容和后续任务使用的 Teacher 版本。
-
-对已停止的两个正式 run 分别运行 `scripts/setup/migrate_evolution_budget.py`，
-传入各自原有的 `--config`、`--local` 和 `--method ours`。脚本备份原配置，
-在 `logs/evolution-repair.json` 记录分界。两组都迁移成功后按原配置执行 `run --resume`；
-已有有效评分、经验和 SwanLab run ID 将继续使用。
+每个启用 SwanLab 的 attempt 单独初始化，云端 ID 和 SDK 文件保存在该次日志目录。工作流仅发布本次完成的轮次或 Test，使用实验的实际轮次作为 step。显式运行 `summarize --swanlab` 可以在新的云 run 展示已完成的历史。普通 `summarize` 离线读取科研文件以及所有 attempt 的 Teacher 调用日志，也能读取旧的全局调用日志。两类用量各自统计。
