@@ -36,7 +36,9 @@ def attempt(root, config, kind="workflow"):
               "start_round": state["round"], "start_stage": state["stage"], "status": "running"}
     if launcher and kind != "workflow":
         record["launcher_attempt"] = launcher
-    if job and os.getenv("RSI_DATA"):
+    if launcher and os.getenv("RSI_CODE_REVISION"):
+        record["code_revision"] = os.environ["RSI_CODE_REVISION"]
+    if launcher and job and os.getenv("RSI_DATA"):
         record["slurm_log"] = str(Path(os.environ["RSI_DATA"]) / "logs/helios" / f"{job}.out")
     (directory / "effective_config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
     write(directory / "attempt.json", record)

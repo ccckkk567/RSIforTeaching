@@ -133,7 +133,8 @@ def reporting(root, config):
                                    probe=swanlab.Settings.Probe(hardware=False, runtime=False, requirements=False,
                                                                conda=False, git=False, swanlab=False, monitor=False))
         run = swanlab.init(project=project, workspace=workspace, name=name, config=metadata,
-                           log_dir=str(directory / "swanlog"), mode=mode, settings=settings)
+                           log_dir=str(directory / "swanlog"), mode=mode, settings=settings,
+                           resume="never", on_online_error="raise")
     except Exception as error:
         print(f"SwanLab initialization failed; local recording continues: {error}", file=sys.stderr)
         yield None

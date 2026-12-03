@@ -39,6 +39,13 @@ def load_skills(root, version):
             for p in sorted(directory.rglob("*")) if p.is_file()}
 
 
+def edited_text(original, op):
+    start = original.find(op.old_text)
+    if start < 0 or original.find(op.old_text, start + 1) >= 0:
+        raise ValueError(f"{op.path}: expected one exact match for {op.old_text!r}")
+    return original[:start] + op.new_text + original[start + len(op.old_text):]
+
+
 def apply_update(root, version, change):
     if not (change.writes or change.edits or change.deletes):
         return version
@@ -67,10 +74,7 @@ def apply_update(root, version, change):
         for op in change.edits:
             file = target(op.path, "edit")
             original = file.read_text(encoding="utf-8")
-            start = original.find(op.old_text)
-            if start < 0 or original.find(op.old_text, start + 1) >= 0:
-                raise ValueError(f"{op.path}: expected one exact match for {op.old_text!r}")
-            file.write_text(original[:start] + op.new_text + original[start + len(op.old_text):], encoding="utf-8")
+            file.write_text(edited_text(original, op), encoding="utf-8")
         for name in change.deletes:
             target(name, "delete").unlink()
         candidate.rename(snapshot(root, version + 1).parent)
