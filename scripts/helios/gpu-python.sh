@@ -58,6 +58,7 @@ stop_record() {
 assert_stopped() {
     local kind=$1 path state
     for path in "$RSI_ATTEMPT/$kind".*; do
+        [[ -d "$path" ]] || continue
         # A killed local supervisor alone cannot certify remote cleanup.
         owned_id "$path" >/dev/null || { echo "Missing verified Step identity: $path" >&2; return 1; }
         state=$(step_state "$path") || return 1
@@ -70,6 +71,7 @@ case $role in
     cleanup)
         bad=0
         for path in "$RSI_ATTEMPT/inference".* "$RSI_ATTEMPT/training".*; do
+            [[ -d "$path" ]] || continue
             stop_record "$path" || bad=1
         done
         exit "$bad"
