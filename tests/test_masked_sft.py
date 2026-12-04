@@ -1,8 +1,10 @@
 """Small CPU equivalence checks. No Megatron, Ray, or model checkpoint required."""
 
 import copy
+import io
 import sys
 import unittest
+from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -121,6 +123,51 @@ class MaskedSFTTest(unittest.TestCase):
             example(sparse, masks, True)[0].backward()
         for p, q in zip(sparse.parameters(), dense.parameters(), strict=True):
             self.close(p.grad / denom, q.grad)
+
+    def test_native_nonfinite_finalizer(self):
+        model = TinyModel(False)
+        model.tied_alias = model.emb
+        model.config = SimpleNamespace(finalize_model_grads_func=lambda *, value: value)
+        self.addCleanup(masked_sft._step.set, None)
+        masked_sft._start_step(model, 0, 0)
+        wrapper = model.config.finalize_model_grads_func
+        masked_sft._start_step(model, 0, 1)
+        self.assertIs(model.config.finalize_model_grads_func, wrapper)
+        marker = object()
+        with redirect_stdout(io.StringIO()) as healthy:
+            self.assertIs(wrapper(value=marker), marker)
+        self.assertEqual(healthy.getvalue(), "")
+
+        sentinel = RuntimeError("Unexpected result nan (message='found NaN in local grad norm for bucket #0 "
+                                "in backward pass before data-parallel communication collective')")
+
+        def fail(arg):
+            self.assertIs(arg, marker)
+            raise sentinel
+
+        # slime replaces the finalizer at the next rollout; its wrapper must read
+        # this step even when an earlier step already installed the GPT pre-hook.
+        model.config.finalize_model_grads_func = fail
+        masked_sft._start_step(model, 1, 0)
+        self.assertIsNot(model.config.finalize_model_grads_func, wrapper)
+        example(model, [torch.ones(3), torch.ones(4)], True)
+        masked_sft._start_step(model, 1, 1)
+        for masks in ([torch.zeros(3), torch.zeros(4)], [torch.ones(3), torch.ones(4)]):
+            example(model, masks, True)[0].backward()
+        model.emb.weight.main_grad = torch.full_like(model.emb.weight, float("nan"))
+        model.upstream.weight.main_grad = torch.ones_like(model.upstream.weight)
+        snapshot = [(p.main_grad, p.main_grad.clone()) for p in (model.emb.weight, model.upstream.weight)]
+        with redirect_stdout(io.StringIO()) as output, self.assertRaises(RuntimeError) as caught:
+            model.config.finalize_model_grads_func(marker)
+        self.assertIs(caught.exception, sentinel)
+        log = output.getvalue()
+        self.assertIn("rollout=1 step=1 microbatches_seen=2", log)
+        for field in ("loss_finite", "selected_head_input_grad_finite"):
+            self.assertIn(f"{field}: observed=2 not_observed=0 first_nonfinite_mb=none", log)
+        self.assertEqual(log.count("main_grad parameter="), 1)
+        self.assertIn("main_grad parameter=emb.weight ", log)
+        for grad, saved in snapshot:
+            torch.testing.assert_close(grad, saved, rtol=0, atol=0, equal_nan=True)
 
 
 if __name__ == "__main__":

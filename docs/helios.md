@@ -64,11 +64,11 @@ sacct -X -j "$BUILD_JOB" --format=JobID,State,Elapsed,ExitCode
 
 ## 用只读训练镜像续跑当前两组实验
 
-以下普通提交适用于共用原 checkout 的旧作业均已退出、且原 checkout 已快进到指定修复提交的情形。两个模型分别查看状态、选择参数并提交。0.8B 作业 27349788 报告输出层 CUDA OOM。4B 最近已知作业为 27349790，先查看其当前状态。
+以下普通提交适用于共用原 checkout 的旧作业均已退出、且原 checkout 已快进到指定修复提交的情形。0.8B 作业 27352386 在第 1 轮 SFT 首次更新前报告梯度 NaN，优先按其持久状态恢复。4B 作业 27352388 最后已知在教学，可以继续运行。先查看现场，两组实验分别选择恢复参数。
 
 ```bash
 squeue -u "$USER" -n rsi-helios -o '%.18i %.18P %.10T %.10M %.10l %R'
-sacct -X -j 27349788,27349790 --format=JobID,State,Elapsed,Timelimit,ExitCode
+sacct -X -j 27352386,27352388 --format=JobID,State,Elapsed,Timelimit,ExitCode
 ```
 
 ```bash
@@ -129,3 +129,11 @@ Helios 的训练 wrapper 保留 65536 上下文、batch 32、microbatch 1、BF16
 head 到交叉熵的每块计算在 backward 中重算，decoder 使用 `full/uniform/1` 逐层重算。两者降低需保留的中间张量，代价是额外计算。训练容器从只读项目的 `src` 导入扩展，并设置 `PYTORCH_ALLOC_CONF=expandable_segments:True`。现有 Ext3、Ray、SCRATCH runtime 和保存的实验 YAML 均可复用。
 
 验收时先查看训练日志中的 `Helios training runtime`、Ray 预算和 actor 打印的 `masked-head-v1 installed`。随后确认首个完整 optimizer step 结束并有有限的 loss 和 grad_norm，再观察后续样本、checkpoint、HF 导出和 Dev。单个 microbatch 的进度不能证明已经更新权重。4B 最长样本的显存占用仍需实机验证。
+
+### 首步 NaN 的兼容性修正
+
+作业 27352386 到达 32/32，随后 Megatron 在通信前发现本地 bucket 梯度范数为 NaN，首个 optimizer update 未完成。bucket 编号无法定位具体层。融合权重梯度累计是这次排除的兼容性变量，根因仍待验证。
+
+wrapper 使用 `--no-gradient-accumulation-fusion` 在构造模型前关闭线性层权重梯度计算与累计的融合。DDP 继续向 FP32 主梯度累计 32 个 microbatch，原归一化和优化器保持不变。采用此开关的其他线性层也受影响，显式权重梯度可能增加峰值显存、计算开销，并改变舍入。首次安装日志中，args、模型 config 及 Head 的 fusion 应均为 False，`accumulate_allreduce_grads_in_fp32` 应为 True。训练应完成首个更新，记录有限 loss、grad_norm，并继续下一步。
+
+每个 step 仅记录 microbatch loss 和所选 Head 输入梯度是否有限。仅当原生 finalizer 报告 bucket 的 NaN/Inf 检查失败时才打印摘要。索引从 0 开始，`not_observed` 表示缺少观测。先看 loss，再看 `selected_head_input_grad_finite` 确定异常是否到达 Head 反向边界。最多列出 8 个可见 `main_grad` 非有限的参数。共享权重可能收到多条梯度贡献，参数名只能帮助缩小范围。若可见切片均有限，保留原异常，结合 bucket 缓冲区及范数继续定位。诊断不会修改梯度或跳过失败。

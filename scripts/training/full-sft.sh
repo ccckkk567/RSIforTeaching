@@ -14,5 +14,6 @@ exec "$interpreter" train.py "${MODEL_ARGS[@]}" \
   --loss-type custom_loss --loss-mask-type qwen3_5 --calculate-per-token-loss \
   --custom-loss-function-path rsiforteaching.training.masked_sft.loss \
   --custom-megatron-before-train-step-hook-path rsiforteaching.training.masked_sft.install \
+  --no-gradient-accumulation-fusion \
   --recompute-granularity full --recompute-method uniform --recompute-num-layers 1 \
   --disable-compute-advantages-and-returns --debug-train-only --rollout-shuffle "$@"
