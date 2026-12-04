@@ -55,16 +55,18 @@ case $role in
         mkdir -p -- "$runtime_dir"
         opts+=(--workdir "$runtime_dir")
         export APPTAINERENV_TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor
+        export APPTAINERENV_PYTORCH_ALLOC_CONF=expandable_segments:True
+        printf 'Helios SFT memory mode: masked-head-v1 head_chunk_tokens=256 recompute=full/uniform/1 allocator=%s\n' "$APPTAINERENV_PYTORCH_ALLOC_CONF"
         printf 'Helios training runtime: host=%s tmp=/tmp ray=/tmp/ray triton=/tmp/triton inductor=/tmp/torchinductor\n' "$runtime_dir"
         if [[ -d $RSI_ARM_ENV ]]; then
             bind_dir "$RSI_SLIME" ro
             bind_dir "$RSI_MEGATRON" ro
             opts+=(--bind "$RSI_ARM_ENV:/opt/sglang:ro")
-            export APPTAINERENV_PYTHONPATH="$RSI_SLIME:$RSI_MEGATRON"
+            export APPTAINERENV_PYTHONPATH="$RSI_REPO/src:$RSI_SLIME:$RSI_MEGATRON"
         elif [[ $RSI_ARM_ENV == *.img && -f $RSI_ARM_ENV && -r $RSI_ARM_ENV ]]; then
             opts+=(--mount "type=bind,src=$RSI_ARM_ENV,dst=/opt/sglang,image-src=/env,ro")
             container_pwd=/opt/sglang/rsi-src/slime
-            export APPTAINERENV_PYTHONPATH="$container_pwd"
+            export APPTAINERENV_PYTHONPATH="$RSI_REPO/src:$container_pwd"
             command=(/bin/sh -c '
                 export LD_LIBRARY_PATH="/opt/sglang/lib/python3.12/site-packages/nvidia/nccl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
                 exec /opt/sglang/bin/python "$@"

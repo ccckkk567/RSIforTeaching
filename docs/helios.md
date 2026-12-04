@@ -64,11 +64,11 @@ sacct -X -j "$BUILD_JOB" --format=JobID,State,Elapsed,ExitCode
 
 ## 用只读训练镜像续跑当前两组实验
 
-以下普通提交适用于共用原 checkout 的旧作业均已退出、且原 checkout 已快进到指定修复提交的情形。两个模型分别查看状态、选择参数并提交。0.8B 上次作业为 27342648，4B 上次已知作业为 27342651。
+以下普通提交适用于共用原 checkout 的旧作业均已退出、且原 checkout 已快进到指定修复提交的情形。两个模型分别查看状态、选择参数并提交。0.8B 作业 27349788 报告输出层 CUDA OOM。4B 最近已知作业为 27349790，先查看其当前状态。
 
 ```bash
 squeue -u "$USER" -n rsi-helios -o '%.18i %.18P %.10T %.10M %.10l %R'
-sacct -X -j 27342648,27342651 --format=JobID,State,Elapsed,ExitCode
+sacct -X -j 27349788,27349790 --format=JobID,State,Elapsed,Timelimit,ExitCode
 ```
 
 ```bash
@@ -110,7 +110,7 @@ bash scripts/helios/submit.sh run \
 
 第 1 轮训练中断时，若 `checkpoints/round_001` 不存在、为空或只有空的 `megatron/`，使用 `run --resume` 从本轮原始 Student 权重启动 SFT，沿用已导出的数据。只有 tracker 指向实际保存的同轮训练迭代且存在对应的数据游标时，才加 `--resume-training`。若已有完整 `checkpoint.json` 和有效 HF 模型目录，普通恢复会复用训练结果。若只有零散文件，先辨认并保留残留，不修改阶段或删除 Run。
 
-例如，只有在 0.8B 原作业已退出、已确认第 1 轮没有有效 checkpoint 且残留阻止恢复时，才将该轮目录改名保存为 `checkpoints/round_001.incomplete-27342648`，不要覆盖已有备份。训练临时目录修复无需重建镜像、迁移配置或重做教学。4B 若仍在教学，用普通恢复。
+只有在原作业已退出、已确认该轮没有有效 checkpoint 且残留阻止恢复时，才将该轮目录改名保存，名称带旧作业号，不覆盖已有备份。4B 若仍在教学，用普通恢复。作业状态为 COMPLETING 时仍需等待。
 
 在登录节点查看新作业的主日志。主日志出现 `Starting training:` 后，将其后的完整路径用于第二条 tail 命令。
 
@@ -122,4 +122,10 @@ read -rp 'Starting training 打印的完整路径: ' TRAIN_LOG
 tail -n 50 -F "$TRAIN_LOG"
 ```
 
-训练日志应先显示本 Step 的 runtime 路径和 Ray 预算。看到跨过首次 Triton 编译后的实际 iteration 与 loss，才表明越过此次故障点。随后分别确认 checkpoint、HF 导出及进入 Dev。
+## 单卡 SFT 的显存与梯度
+
+Helios 的训练 wrapper 保留 65536 上下文、batch 32、microbatch 1、BF16 和全参数训练。每个 token 仍经过完整 Transformer。首个训练 step 在实际 GPTModel 上安装原生 output processor。它按 slime 已移位的 loss mask 选择预测位置，每块至多 256 个位置。原生 LM Head 继续使用原权重及其梯度累积实现，按模型原规则缩放 logits，再转换到 FP32、应用 rollout 温度，对完整词表算目标 token 的 log-probability。分块结果按原序列位置返回，mask 权重只由原 reducer 使用一次。各 microbatch 累计 token loss 的和，由原训练 schedule 按整个优化步的 token 数归一化。
+
+head 到交叉熵的每块计算在 backward 中重算，decoder 使用 `full/uniform/1` 逐层重算。两者降低需保留的中间张量，代价是额外计算。训练容器从只读项目的 `src` 导入扩展，并设置 `PYTORCH_ALLOC_CONF=expandable_segments:True`。现有 Ext3、Ray、SCRATCH runtime 和保存的实验 YAML 均可复用。
+
+验收时先查看训练日志中的 `Helios training runtime`、Ray 预算和 actor 打印的 `masked-head-v1 installed`。随后确认首个完整 optimizer step 结束并有有限的 loss 和 grad_norm，再观察后续样本、checkpoint、HF 导出和 Dev。单个 microbatch 的进度不能证明已经更新权重。4B 最长样本的显存占用仍需实机验证。
