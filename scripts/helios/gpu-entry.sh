@@ -20,7 +20,17 @@ IFS=, read -ra devices <<< "${CUDA_VISIBLE_DEVICES:?Slurm did not set GPU visibi
 [[ -r $RSI_ARM_SIF && -s $RSI_ARM_SIF ]] || { echo "Missing ARM SIF: $RSI_ARM_SIF" >&2; exit 1; }
 
 gpu_home=$(mktemp -d "/tmp/rsi-gpu-home-${RSI_GPU_COMPONENT}.${SLURM_STEP_ID}.XXXXXXXX")
-trap 'rm -rf -- "$gpu_home" || echo "Could not clean GPU HOME: $gpu_home" >&2' EXIT
+runtime_dir=
+cleanup_gpu_files() {
+    local rc=$?
+    trap - EXIT
+    if [[ -n $runtime_dir ]]; then
+        rm -rf -- "$runtime_dir" || printf 'Could not clean training runtime: %s\n' "$runtime_dir" >&2
+    fi
+    rm -rf -- "$gpu_home" || printf 'Could not clean GPU HOME: %s\n' "$gpu_home" >&2
+    exit "$rc"
+}
+trap cleanup_gpu_files EXIT
 export APPTAINERENV_HOME=/home/rsi
 opts=(--nv --cleanenv --containall --no-mount hostfs,bind-paths --home "$gpu_home:/home/rsi")
 container_pwd=$PWD
@@ -41,6 +51,11 @@ else bind_dir "$RSI_MODEL" ro; fi
 case $role in
     inference) ;;
     training)
+        runtime_dir="$RSI_STEP_DIR/runtime"
+        mkdir -p -- "$runtime_dir"
+        opts+=(--workdir "$runtime_dir")
+        export APPTAINERENV_TORCHINDUCTOR_CACHE_DIR=/tmp/torchinductor
+        printf 'Helios training runtime: host=%s tmp=/tmp ray=/tmp/ray triton=/tmp/triton inductor=/tmp/torchinductor\n' "$runtime_dir"
         if [[ -d $RSI_ARM_ENV ]]; then
             bind_dir "$RSI_SLIME" ro
             bind_dir "$RSI_MEGATRON" ro

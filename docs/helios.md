@@ -10,7 +10,11 @@
 
 ## 作业与日志
 
-正式作业申请 CPU normal 和 GH200 lip 两个组件。CPU 节点保留 Harbor sandbox 和 Apptainer 构建临时空间。GPU 节点为每个 Step 在宿主 /tmp 创建独立 HOME，挂载为容器内 /home/rsi，供 FlashInfer 等通过 HOME 选择目录的依赖写入。容器内的 /tmp 继续承载 Triton、Torch Extensions 和 Ray 临时文件。容器退出时 GPU shell 清理本 Step 的 HOME，硬终止时可能遗留节点本地临时文件。
+正式作业申请 CPU normal 和 GH200 lip 两个组件。CPU 节点保留 Harbor sandbox 和 Apptainer 构建临时空间。每个 GPU Step 仍使用节点本地的独立 HOME，挂载到容器的 `/home/rsi`，供 FlashInfer 等依赖写入。推理 Step 的临时目录保持原配置。
+
+训练 Step 将 Apptainer 的 `--workdir` 设为 SCRATCH 上的 `$RSI_STEP_DIR/runtime`。容器的 `/tmp` 和 `/var/tmp` 分别由其中的 `tmp` 和 `var_tmp` 承载。Ray、Triton、Torch Extensions 和 XDG 继续使用原有的 `/tmp` 路径，Inductor 显式使用 `/tmp/torchinductor`。此设置不改变 `/dev/shm` 或 Ray 预算，仍受 SCRATCH 容量和 inode 配额约束。
+
+容器退出后，入口清理本 Step 的 runtime 和 GPU HOME，并返回原退出码。临时 Ray 内部日志随 runtime 清理。Step 身份文件、训练主日志、SwanLab、数据及 checkpoint 保留。若 SIGKILL 或节点故障留下 runtime，仅在确认对应作业和 Step 均已结束后，按该次训练日志中 `Helios training runtime` 打印的精确路径手工清理。不要删除其父目录。
 
 Slurm 主日志在 `$RSI_DATA/logs/helios/<JobID>.out`。正式命令取得实验写锁后建立 `<RUN>/logs/attempts/<JobID.random>/`；恢复起点和运行日志路径见主日志。CPU 临时文件、推理和训练输出、Teacher 调用、SwanLab 本地记录及跨节点 Step 身份记录都在这一次的目录。standalone evaluate 在自己的 UUID 目录记录应用日志，launcher 协调目录单独保留。
 
@@ -60,15 +64,19 @@ sacct -X -j "$BUILD_JOB" --format=JobID,State,Elapsed,ExitCode
 
 ## 用只读训练镜像续跑当前两组实验
 
-先确认每个实验原作业已经结束，避免两个作业同时占用同一个 run。
+以下普通提交适用于共用原 checkout 的旧作业均已退出、且原 checkout 已快进到指定修复提交的情形。两个模型分别查看状态、选择参数并提交。0.8B 上次作业为 27342648，4B 上次已知作业为 27342651。
 
 ```bash
 squeue -u "$USER" -n rsi-helios -o '%.18i %.18P %.10T %.10M %.10l %R'
+sacct -X -j 27342648,27342651 --format=JobID,State,Elapsed,ExitCode
 ```
 
 ```bash
 (
 set -e
+size=0.8B  # 恢复 4B 时改为 4B，并重新执行整个块。
+flags=(--resume)
+# 仅在该模型有有效的同轮训练迭代和游标时，使用 flags+=(--resume-training)。
 
 export RSI_ROOT=/net/home/plgrid/plgrunqilin/fat01
 export RSI_DATA=/net/scratch/hscra/plgrid/plgrunqilin/fat01
@@ -79,18 +87,16 @@ export RSI_ARM_ENV="$RSI_DATA/containers/slime-arm.img"
 export RSI_MEGATRON="$RSI_DATA/runtimes/Megatron-LM"
 export RSI_CPU_CORES=16 RSI_CPU_MEM=96G
 export RSI_GPU_COUNT=1 RSI_GPU_CORES=8 RSI_GPU_MEM=128G
-export RSI_WALLTIME=10:00:00
+export RSI_WALLTIME=06:00:00
 
 module load GCCcore/13.3.0 Python/3.12.3
 cd "$RSI_ROOT/code/RSIforTeaching"
 test -f "$RSI_ARM_ENV"
 
-for size in 0.8B 4B; do
-    bash scripts/helios/submit.sh run \
-        --config "configs/experiments/swebench-$size.yaml" \
-        --local "configs/deployments/helios/formal-swebench-$size.yaml" \
-        --method ours --resume
-done
+bash scripts/helios/submit.sh run \
+    --config "configs/experiments/swebench-$size.yaml" \
+    --local "configs/deployments/helios/formal-swebench-$size.yaml" \
+    --method ours "${flags[@]}"
 )
 ```
 
@@ -103,3 +109,17 @@ done
 资源变更通过启动环境生效。使用原 checkout、原 Run 和现有只读 `slime-arm.img`，无需迁移配置。若 4B 等作业仍使用该 checkout，可先 fetch 并用 Slurm 的 `afterany` 依赖排队，待所有占用者退出后再快进到指定提交。原 Run 的 wrapper 绝对路径须保持不变。
 
 第 1 轮训练中断时，若 `checkpoints/round_001` 不存在、为空或只有空的 `megatron/`，使用 `run --resume` 从本轮原始 Student 权重启动 SFT，沿用已导出的数据。只有 tracker 指向实际保存的同轮训练迭代且存在对应的数据游标时，才加 `--resume-training`。若已有完整 `checkpoint.json` 和有效 HF 模型目录，普通恢复会复用训练结果。若只有零散文件，先辨认并保留残留，不修改阶段或删除 Run。
+
+例如，只有在 0.8B 原作业已退出、已确认第 1 轮没有有效 checkpoint 且残留阻止恢复时，才将该轮目录改名保存为 `checkpoints/round_001.incomplete-27342648`，不要覆盖已有备份。训练临时目录修复无需重建镜像、迁移配置或重做教学。4B 若仍在教学，用普通恢复。
+
+在登录节点查看新作业的主日志。主日志出现 `Starting training:` 后，将其后的完整路径用于第二条 tail 命令。
+
+```bash
+read -rp '新作业 JobID: ' JOB
+tail -n 50 -F "/net/scratch/hscra/plgrid/plgrunqilin/fat01/logs/helios/$JOB.out"
+# Ctrl+C 后执行下两行
+read -rp 'Starting training 打印的完整路径: ' TRAIN_LOG
+tail -n 50 -F "$TRAIN_LOG"
+```
+
+训练日志应先显示本 Step 的 runtime 路径和 Ray 预算。看到跨过首次 Triton 编译后的实际 iteration 与 loss，才表明越过此次故障点。随后分别确认 checkpoint、HF 导出及进入 Dev。
