@@ -15,5 +15,6 @@ exec "$interpreter" train.py "${MODEL_ARGS[@]}" \
   --custom-loss-function-path rsiforteaching.training.masked_sft.loss \
   --custom-megatron-before-train-step-hook-path rsiforteaching.training.masked_sft.install \
   --no-gradient-accumulation-fusion \
+  --attention-backend flash \
   --recompute-granularity full --recompute-method uniform --recompute-num-layers 1 \
   --disable-compute-advantages-and-returns --debug-train-only --rollout-shuffle "$@"

@@ -64,11 +64,11 @@ sacct -X -j "$BUILD_JOB" --format=JobID,State,Elapsed,ExitCode
 
 ## 用只读训练镜像续跑当前两组实验
 
-以下普通提交适用于共用原 checkout 的旧作业均已退出、且原 checkout 已快进到指定修复提交的情形。0.8B 作业 27352386 在第 1 轮 SFT 首次更新前报告梯度 NaN，优先按其持久状态恢复。4B 作业 27352388 最后已知在教学，可以继续运行。先查看现场，两组实验分别选择恢复参数。
+以下普通提交适用于共用原 checkout 的旧作业均已退出、且原 checkout 已快进到指定修复提交的情形。0.8B 作业 27372820 在第 1 轮 SFT 首次更新前报告梯度 NaN，优先按其持久状态恢复。4B 作业 27372822 最后已知在教学，可以继续运行。先查看现场，两组实验分别选择恢复参数。
 
 ```bash
 squeue -u "$USER" -n rsi-helios -o '%.18i %.18P %.10T %.10M %.10l %R'
-sacct -X -j 27352386,27352388 --format=JobID,State,Elapsed,Timelimit,ExitCode
+sacct -X -j 27372820,27372822 --format=JobID,State,Elapsed,Timelimit,ExitCode
 ```
 
 ```bash
@@ -119,7 +119,7 @@ read -rp '新作业 JobID: ' JOB
 tail -n 50 -F "/net/scratch/hscra/plgrid/plgrunqilin/fat01/logs/helios/$JOB.out"
 # Ctrl+C 后执行下两行
 read -rp 'Starting training 打印的完整路径: ' TRAIN_LOG
-tail -n 50 -F "$TRAIN_LOG"
+tail -n 80 -F "$TRAIN_LOG"
 ```
 
 ## 单卡 SFT 的显存与梯度
@@ -136,4 +136,16 @@ head 到交叉熵的每块计算在 backward 中重算，decoder 使用 `full/un
 
 wrapper 使用 `--no-gradient-accumulation-fusion` 在构造模型前关闭线性层权重梯度计算与累计的融合。DDP 继续向 FP32 主梯度累计 32 个 microbatch，原归一化和优化器保持不变。采用此开关的其他线性层也受影响，显式权重梯度可能增加峰值显存、计算开销，并改变舍入。首次安装日志中，args、模型 config 及 Head 的 fusion 应均为 False，`accumulate_allreduce_grads_in_fp32` 应为 True。训练应完成首个更新，记录有限 loss、grad_norm，并继续下一步。
 
-每个 step 仅记录 microbatch loss 和所选 Head 输入梯度是否有限。仅当原生 finalizer 报告 bucket 的 NaN/Inf 检查失败时才打印摘要。索引从 0 开始，`not_observed` 表示缺少观测。先看 loss，再看 `selected_head_input_grad_finite` 确定异常是否到达 Head 反向边界。最多列出 8 个可见 `main_grad` 非有限的参数。共享权重可能收到多条梯度贡献，参数名只能帮助缩小范围。若可见切片均有限，保留原异常，结合 bucket 缓冲区及范数继续定位。诊断不会修改梯度或跳过失败。
+所有 step 共用的基础诊断记录 microbatch loss 和所选 Head 输入梯度是否有限。仅当原生 finalizer 报告 bucket 的 NaN/Inf 检查失败时才打印摘要。索引从 0 开始，`not_observed` 表示缺少观测。先看 loss，再看 `selected_head_input_grad_finite` 确定异常是否到达 Head 反向边界。最多列出 8 个可见 `main_grad` 非有限的参数。共享权重可能收到多条梯度贡献，参数名只能帮助缩小范围。若可见切片均有限，保留原异常，结合 bucket 缓冲区及范数继续定位。诊断不会修改梯度或跳过失败。
+
+### 标准全注意力后端与 Decoder 首步记录
+
+0.8B 作业 27372820 已关闭融合。32 个微批的 loss 和所选 Head 输入梯度均有限，随后仍在更新前发现梯度桶 NaN。摘要中的 embedding 和早期 GDN 参数按遍历顺序列出，无法据此判定 NaN 起点。
+
+训练 wrapper 采用固定版 Slime Qwen3.5 示例的 `--attention-backend flash`，用于标准全注意力。GDN 沿用 FLA 及其原有算子选择，SGLang 推理参数未改。[上游报告](https://github.com/NVIDIA/TransformerEngine/issues/3956)在 H800、packed THD、head dimension 256、TE 2.18 加载 cuDNN 9.14 时发现 FusedAttention 反向数值偏差，最小用例没有 NaN。Helios 使用 ARM GH200，现场加载的 cuDNN 版本尚未确认。
+
+恢复后先看 actor 日志中的 `attention_backend=flash`、`config_attention_backend=flash` 及 GDN 实例的 `qwen_gdn_backend=fla`。再看 `Helios TE FlashAttention returned` 及 backend 版本，确认 TE 确实调用了该分支。安装记录或仅打印配置都不能确认实际调用。保留框架的加载或执行错误，不自动切回 auto。
+
+新 actor 首个实际优化步额外检查每层、self_attention 和 MLP 的输入、输出及其梯度，包括未监督行和 padding。正常运行不逐层打印。重算沿用原微批编号。若原生 bucket 检查失败，保留原摘要，并按回调顺序报告首次观测到的异常边界和最多 8 条异常记录。原始 forward 与重算分别标记，未观测的字段保持 `not_observed`。输入梯度可能含残差贡献，观测顺序不能单独证明具体 kernel 的因果责任。若所有已观测边界均有限，应进一步检查参数权重梯度和累计缓冲区。
+
+以完整 optimizer update、有限 loss 和 grad_norm、进入下一训练步为验收依据。下一步开始时会打印 `first-step decoder diagnostics disabled` 并移除层级观察。保留 masked Head 及原生检查。首步耗时包含诊断开销，不作为正常吞吐。后续照常观察 checkpoint、HF 导出和 Dev。

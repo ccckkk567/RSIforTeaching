@@ -9,16 +9,19 @@ import torch
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from .decoder_diagnostics import DecoderDiagnostics, PackedBatch, finite
+
 HEAD_CHUNK_TOKENS = 256
 
 
 @dataclass
 class _Microbatch:
+    packed: PackedBatch | None = None
     loss_finite: torch.Tensor | None = None
     selected_head_input_grad_finite: torch.Tensor | None = None
 
     def observe_grad(self, grad):
-        flag = torch.isfinite(grad).all().detach()
+        flag = finite(grad)
         prior = self.selected_head_input_grad_finite
         self.selected_head_input_grad_finite = flag if prior is None else prior & flag
 
@@ -28,6 +31,7 @@ class _Step:
     rollout: int
     index: int
     batches: list[_Microbatch] = field(default_factory=list)
+    decoder: DecoderDiagnostics | None = None
 
 
 # The supported single-rank schedule computes each forward and its loss together.
@@ -35,6 +39,11 @@ class _Step:
 _step = ContextVar("masked_sft_step", default=None)
 _bad_bucket = re.compile(r"found (?:NaN|Inf) in local grad norm for bucket #\d+ "
                          r"in backward pass before data-parallel communication collective")
+
+
+def _begin_microbatch(step, kwargs):
+    packed = step.decoder.begin(kwargs["input_ids"], kwargs["packed_seq_params"]) if step.decoder else None
+    step.batches.append(_Microbatch(packed))
 
 
 def _report_nonfinite(gpt, step):
@@ -69,6 +78,11 @@ def _report_nonfinite(gpt, step):
 
 
 def _start_step(gpt, rollout_id, step_id):
+    prior = getattr(gpt, "_rsi_decoder_diagnostics", None)
+    if prior is not None:
+        prior.remove()
+        gpt._rsi_decoder_diagnostics = None
+        print("Helios SFT first-step decoder diagnostics disabled", flush=True)
     _step.set(_Step(rollout_id, step_id))
     original = gpt.config.finalize_model_grads_func
     if getattr(original, "_rsi_nonfinite_summary", False):
@@ -79,16 +93,22 @@ def _start_step(gpt, rollout_id, step_id):
             return original(*args, **kwargs)
         except RuntimeError as exc:
             if _bad_bucket.search(str(exc)):
-                try:
-                    _report_nonfinite(gpt, _step.get())
-                except Exception as diagnostic_error:
-                    # Even a broken diagnostic output stream must not hide exc.
+                step = _step.get()
+                reports = [lambda: _report_nonfinite(gpt, step)]
+                if step is not None and step.decoder is not None:
+                    reports.append(step.decoder.report)
+                for report in reports:
                     try:
-                        print(f"Helios SFT diagnostic failed: {diagnostic_error}", flush=True)
-                    except Exception:
-                        pass
+                        report()
+                    except Exception as diagnostic_error:
+                        try:
+                            print(f"Helios SFT diagnostic failed: {diagnostic_error}", flush=True)
+                        except Exception:
+                            pass
             raise
         finally:
+            if (step := _step.get()) is not None and step.decoder is not None:
+                step.decoder.clear()
             _step.set(None)
 
     finalize._rsi_nonfinite_summary = True
@@ -108,10 +128,9 @@ def token_log_probs(*, hidden_states, output_layer, output_weight, loss_mask, in
     supervised[packed_seq_params.cu_seqlens_q[1:].long() - 1] = False
     positions = supervised.nonzero(as_tuple=True)[0]
     step = _step.get()
-    record = None
-    if step is not None:
-        record = _Microbatch()
-        step.batches.append(record)
+    record = step.batches[-1] if step is not None and step.batches else None
+    if record is not None and record.packed is not None:
+        record.packed.supervised = positions.numel()
 
     def project(rows, targets):
         outputs = output_layer(rows, weight=output_weight, runtime_gather_output=runtime_gather_output)
@@ -153,6 +172,10 @@ def install(args, rollout_id, step_id, model, optimizer, opt_param_scheduler):
     if hasattr(gpt, "_rsi_masked_sft_hook"):
         return
     config = gpt.config
+    backend = getattr(args.attention_backend, "name", args.attention_backend)
+    config_backend = getattr(config.attention_backend, "name", config.attention_backend)
+    if (backend, config_backend) != ("flash", "flash"):
+        raise ValueError(f"Expected flash attention, args={backend} config={config_backend}")
     mode = (f"gradient_accumulation_fusion={args.gradient_accumulation_fusion} "
             f"config_gradient_accumulation_fusion={config.gradient_accumulation_fusion} "
             f"head_gradient_accumulation_fusion={gpt.output_layer.gradient_accumulation_fusion} "
@@ -169,15 +192,22 @@ def install(args, rollout_id, step_id, model, optimizer, opt_param_scheduler):
     if not {"output_processor", "output_processor_context"} <= signature.keys():
         raise TypeError("The installed GPTModel lacks the native output_processor interface")
     context = (args.rollout_temperature, HEAD_CHUNK_TOKENS)
+    diagnostics = DecoderDiagnostics(gpt)
+    _step.get().decoder = gpt._rsi_decoder_diagnostics = diagnostics
 
     def inject(module, positional, kwargs):
         if module.training:
+            if (step := _step.get()) is not None:
+                _begin_microbatch(step, kwargs)
             kwargs["output_processor"] = token_log_probs
             kwargs["output_processor_context"] = context
         return positional, kwargs
 
     gpt._rsi_masked_sft_hook = gpt.register_forward_pre_hook(inject, with_kwargs=True)
     print(f"Helios SFT masked-head-v1 installed on {type(gpt).__name__} "
+          f"attention_backend={backend} config_attention_backend={config_backend} "
+          f"qwen_gdn_backend={','.join(sorted(diagnostics.gdn_backends)) or 'not_observed'} "
+          f"first_step_decoder_diagnostics=enabled "
           f"{mode} head_chunk_tokens={HEAD_CHUNK_TOKENS} recompute=full/uniform/1 temperature={context[0]}", flush=True)
 
 
@@ -197,6 +227,8 @@ def loss(args, batch, token_log_probs, sum_of_sample_mean):
     step = _step.get()
     if step is not None and step.batches:
         record = step.batches[-1]
+        if record.packed is not None:
+            record.packed.lengths = tuple(batch["total_lengths"])
         flag = torch.isfinite(result.detach())
         record.loss_finite = flag if record.loss_finite is None else record.loss_finite & flag
     return result, {"loss": result.detach().clone()}

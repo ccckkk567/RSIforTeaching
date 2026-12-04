@@ -11,6 +11,7 @@ from unittest.mock import patch
 import torch
 from torch import nn
 from torch.nn import functional as F
+from torch.utils.checkpoint import checkpoint
 
 from rsiforteaching.training import masked_sft
 
@@ -61,6 +62,8 @@ def example(model, masks, sparse):
     # Mirrors the input interface of slime get_batch and the CP=1 response slicer.
     aligned = [F.pad(m, (len(s)-len(m)-1, 1)) for s, m in zip(SAMPLES, masks, strict=True)]
     packed = SimpleNamespace(qkv_format="thd", cu_seqlens_q=torch.tensor([0, 5, 11, 13]))
+    if (step := masked_sft._step.get()) is not None:
+        masked_sft._begin_microbatch(step, {"input_ids": ids[None], "packed_seq_params": packed})
     values = masked_sft.token_log_probs(
         hidden_states=hidden, input_ids=ids[None], loss_mask=F.pad(torch.cat(aligned), (0, 2))[None],
         packed_seq_params=packed, output_layer=model.head,
@@ -168,6 +171,86 @@ class MaskedSFTTest(unittest.TestCase):
         self.assertIn("main_grad parameter=emb.weight ", log)
         for grad, saved in snapshot:
             torch.testing.assert_close(grad, saved, rtol=0, atol=0, equal_nan=True)
+
+    def test_decoder_first_step_replay(self):
+        class PadGrad(torch.autograd.Function):
+            @staticmethod
+            def forward(ctx, x):
+                return x * 2
+
+            @staticmethod
+            def backward(ctx, grad):
+                dx = grad * 2
+                dx[-1] = float("nan")
+                return dx
+
+        class Attention(nn.Module):
+            bad = False
+
+            def forward(self, x):
+                return (PadGrad.apply(x) if self.bad else x * 2), None
+
+        class Layer(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.self_attention = Attention()
+                self.mlp = nn.Identity()
+
+            def forward(self, hidden_states):
+                y, _ = self.self_attention(hidden_states + 0)
+                return self.mlp(y)
+
+        class GPT(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.decoder = nn.Module()
+                self.decoder.layers = nn.ModuleList([Layer()])
+                self.output_layer = Head(False)
+                self.output_layer.gradient_accumulation_fusion = False
+                self.config = SimpleNamespace(attention_backend="flash", gradient_accumulation_fusion=False,
+                                              recompute_granularity="full", recompute_method="uniform",
+                                              recompute_num_layers=1, finalize_model_grads_func=lambda: None)
+
+            def forward(self, *, input_ids, packed_seq_params, x, output_processor=None, output_processor_context=None):
+                assert output_processor is masked_sft.token_log_probs
+                return checkpoint(self.decoder.layers[0], x, use_reentrant=True)
+
+        gpt = GPT()
+        args = SimpleNamespace(attention_backend="flash", gradient_accumulation_fusion=False,
+                               accumulate_allreduce_grads_in_fp32=True, enable_mtp_training=False, bf16=True,
+                               calculate_per_token_loss=True, rollout_temperature=1.0)
+        self.addCleanup(masked_sft._step.set, None)
+        with patch.dict(sys.modules, {"megatron.core.models.gpt": SimpleNamespace(GPTModel=GPT)}), \
+                patch("torch.distributed.get_world_size", return_value=1), redirect_stdout(io.StringIO()) as out:
+            masked_sft.install(args, 2, 17, [gpt], None, None)
+            trace = gpt._rsi_decoder_diagnostics
+            for i in range(2):
+                gpt.decoder.layers[0].self_attention.bad = bool(i)
+                x = torch.ones(4, 1, 2, requires_grad=True)
+                y = gpt(input_ids=torch.zeros(1, 4), packed_seq_params=SimpleNamespace(cu_seqlens_q_cpu=(0, 3, 4)), x=x)
+                y[:-1].sum().backward()
+                self.close(x.grad[:-1], torch.full_like(x[:-1], 2))
+                if i == 0:
+                    self.close(x.grad[-1], torch.zeros_like(x[-1]))
+                else:
+                    self.assertTrue(x.grad[-1].isnan().all())
+            self.assertEqual(len(masked_sft._step.get().batches), 2)
+            self.assertEqual(len(trace.batches), 2)
+            for mb in (0, 1):
+                self.assertEqual({e[3] for e in trace.events if e[1] == mb}, {"forward", "recompute"})
+            trace.report()
+            self.assertIn("first_observed_microbatch=1 first_observed_boundary=decoder.layers.0.self_attention.grad_input",
+                          out.getvalue())
+            self.assertIn("phase=recompute", out.getvalue())
+            self.assertIn("forward_output_finite=True", out.getvalue())
+            self.assertIn("grad_output_finite=True", out.getvalue())
+            self.assertIn("grad_input_finite=False", out.getvalue())
+            gpt.config.finalize_model_grads_func()
+            masked_sft.install(args, 3, 0, [gpt], None, None)
+            self.assertFalse(trace.events or trace.handles)
+            self.assertIsNone(gpt._rsi_decoder_diagnostics)
+            gpt(input_ids=torch.zeros(1, 4), packed_seq_params=None, x=x)
+            self.assertEqual(len(masked_sft._step.get().batches), 1)
 
 
 if __name__ == "__main__":
