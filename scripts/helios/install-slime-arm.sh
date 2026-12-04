@@ -62,7 +62,7 @@ NVCC_APPEND_FLAGS='--threads 1' "${pip[@]}" install --no-build-isolation \
     --config-settings '--build-option=--cpp_ext --cuda_ext --parallel 4' \
     git+https://github.com/NVIDIA/apex.git@10417aceddd7d5d05d7cbf7b0fc2daad1105f8b4
 TMS_CUDA_MAJOR=13 "${pip[@]}" install --force-reinstall --no-deps --no-build-isolation \
-    git+https://github.com/zhuzilin/torch_memory_saver.git@bdab8c55f490a00a746ec34e301617f5ca878
+    git+https://github.com/zhuzilin/torch_memory_saver.git@bdab8c55f490a00a746ec34e301391617f5ca878
 "${pip[@]}" install --no-deps nvidia-resiliency-ext==0.7.0
 
 echo 'Installing the patched Megatron source and Slime'

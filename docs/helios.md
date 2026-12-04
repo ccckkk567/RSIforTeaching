@@ -20,7 +20,7 @@ Slurm 主日志在 `$RSI_DATA/logs/helios/<JobID>.out`。正式命令取得实�
 
 单个普通 GH200 作业从现有 ARM SIF 复制基础环境，使用 SCRATCH 中固定的 slime 和已打补丁的 Megatron 源码完成安装。默认创建逻辑大小 128 GiB、含 1,048,576 个内部 inode 的 sparse ext3 文件。安装缓存、Rust 和编译临时文件位于镜像内。实际空间占用可用 `du -h` 查看。
 
-在登录节点更新 Helios checkout 并提交。第一次 ext3 挂载会实际检验站点支持情况。运行中的教学作业可以继续。
+先确认使用原 checkout 的作业都已退出，再在登录节点更新并提交构建。旧作业仍在运行时只做 `git fetch`，不要更新它们正在读取的文件。第一次 ext3 挂载会实际检验站点支持情况。已有可用镜像时直接复用。
 
 ```bash
 (
@@ -79,7 +79,7 @@ export RSI_ARM_ENV="$RSI_DATA/containers/slime-arm.img"
 export RSI_MEGATRON="$RSI_DATA/runtimes/Megatron-LM"
 export RSI_CPU_CORES=16 RSI_CPU_MEM=96G
 export RSI_GPU_COUNT=1 RSI_GPU_CORES=8 RSI_GPU_MEM=128G
-export RSI_WALLTIME=06:00:00
+export RSI_WALLTIME=10:00:00
 
 module load GCCcore/13.3.0 Python/3.12.3
 cd "$RSI_ROOT/code/RSIforTeaching"
@@ -95,3 +95,11 @@ done
 ```
 
 两个实验共用只读镜像，分别恢复自身已保存的进度。CPU 侧继续读取固定 slime checkout 的模型参数脚本，训练进程使用镜像内匹配的 train.py 和已安装的 Megatron。变更这些源码或补丁后需同步重建镜像。只有中断在同轮训练且已有匹配的 checkpoint 和数据游标时，才给该组续跑加上 `--resume-training`。镜像安装成功后的 SFT 验证由正式实验完成。
+
+## 单卡 SFT 的 Ray 预算与恢复
+
+提交脚本和 GPU Step 通过 Slurm 的显式导出名单传递 GPU 组件的 `RSI_GPU_CORES` 和 `RSI_GPU_MEM`。训练入口使用这两个值和本 Step 实际请求的 `RSI_STAGE_GPUS`，通过 Apptainer 将 `RAY_OVERRIDE_RESOURCES` 传给容器内的本地 Ray。推理沿用原配置。申请 8 核、1 GPU、128 GiB 主机内存时，Ray 登记 8 CPU、1 GPU，将主机内存的 3/4（96 GiB）用于逻辑调度、1/16（8 GiB）分给对象存储，留出 24 GiB。逻辑预算不代表实际占用，也不限制单个进程的峰值。新 attempt 的训练日志用 `Helios training Ray budget` 记录传入值，随后用实际 iteration 和 loss 判断训练是否前进。
+
+资源变更通过启动环境生效。使用原 checkout、原 Run 和现有只读 `slime-arm.img`，无需迁移配置。若 4B 等作业仍使用该 checkout，可先 fetch 并用 Slurm 的 `afterany` 依赖排队，待所有占用者退出后再快进到指定提交。原 Run 的 wrapper 绝对路径须保持不变。
+
+第 1 轮训练中断时，若 `checkpoints/round_001` 不存在、为空或只有空的 `megatron/`，使用 `run --resume` 从本轮原始 Student 权重启动 SFT，沿用已导出的数据。只有 tracker 指向实际保存的同轮训练迭代且存在对应的数据游标时，才加 `--resume-training`。若已有完整 `checkpoint.json` 和有效 HF 模型目录，普通恢复会复用训练结果。若只有零散文件，先辨认并保留残留，不修改阶段或删除 Run。

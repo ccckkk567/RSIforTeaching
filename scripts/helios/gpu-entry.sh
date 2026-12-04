@@ -60,6 +60,29 @@ case $role in
         fi
         # One fresh local Ray runtime, with a private container /tmp and driver.
         export APPTAINERENV_RAY_ADDRESS=local APPTAINERENV_RAY_TMPDIR=/tmp
+        [[ ${RSI_GPU_CORES:?Missing GPU component CPU count} =~ ^[1-9][0-9]*$ ]] ||
+            { echo 'RSI_GPU_CORES must be a positive integer' >&2; exit 2; }
+        [[ ${RSI_GPU_MEM:?Missing GPU component host memory} =~ ^0*([1-9][0-9]*)([kKmMgGtT]?)$ ]] ||
+            { echo 'RSI_GPU_MEM must be positive (K/M/G/T or MiB without suffix); whole-node 0 is unsupported' >&2; exit 2; }
+        amount=${BASH_REMATCH[1]}
+        case ${BASH_REMATCH[2]} in
+            [Kk]) shift_bits=10 ;; [Mm]|'') shift_bits=20 ;;
+            [Gg]) shift_bits=30 ;; [Tt]) shift_bits=40 ;;
+        esac
+        max_amount=$(( 9223372036854775807 >> shift_bits ))
+        (( ${#amount} <= ${#max_amount} && 10#$amount <= max_amount )) ||
+            { echo 'RSI_GPU_MEM exceeds the supported byte range' >&2; exit 2; }
+        allocation=$(( 10#$amount << shift_bits ))
+        ray_memory=$(( allocation / 4 * 3 ))
+        ray_object_store=$(( allocation / 16 ))
+        (( ray_memory > 0 && ray_object_store > 0 && ray_memory + ray_object_store < allocation )) ||
+            { echo 'Invalid Ray host memory budget' >&2; exit 2; }
+        printf -v APPTAINERENV_RAY_OVERRIDE_RESOURCES \
+            '{"CPU":%s,"GPU":%s,"memory":%s,"object_store_memory":%s}' \
+            "$RSI_GPU_CORES" "$RSI_STAGE_GPUS" "$ray_memory" "$ray_object_store"
+        export APPTAINERENV_RAY_OVERRIDE_RESOURCES
+        printf 'Helios training Ray budget: step=%s.%s CPU=%s GPU=%s allocation=%s memory_bytes=%s object_store_bytes=%s\n' \
+            "$RSI_GPU_COMPONENT" "$SLURM_STEP_ID" "$RSI_GPU_CORES" "$RSI_STAGE_GPUS" "$RSI_GPU_MEM" "$ray_memory" "$ray_object_store"
         ;;
     *) exit 2 ;;
 esac

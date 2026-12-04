@@ -86,6 +86,7 @@ RSI_STEP_DIR=$(mktemp -d "$RSI_ATTEMPT/$role.XXXXXXXX")
 export RSI_STEP_DIR RSI_STAGE_GPUS
 vars=RSI_ATTEMPT,RSI_STEP_DIR,RSI_STAGE_GPUS,RSI_REPO,RSI_GPU_COMPONENT,RSI_RUN_ROOT,RSI_OUTPUT_ROOT
 vars+=,RSI_DATA,RSI_GROUP,RSI_ARM_SIF,RSI_ARM_ENV,RSI_SLIME,RSI_MEGATRON,RSI_MODEL
+vars+=,RSI_GPU_CORES,RSI_GPU_MEM
 argv=("$@")
 if [[ $role == inference ]]; then
     # Slurm can persist Step argv. Put only the position and variable names on
