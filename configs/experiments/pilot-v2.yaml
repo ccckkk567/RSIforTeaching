@@ -1,0 +1,23 @@
+name: pilot-v2-swegym-64-32-r1
+method: ours
+rounds: 1
+seed: 42
+interaction:
+  teaching_plan: true
+  pre_prompt: teaching-plan.md
+  post_prompt: teaching-plan.md
+benchmark:
+  git_history_cleanup: true
+  splits:
+    train: ../splits/v2-pilot/swebench/train.txt
+    dev: ../splits/v2-pilot/swebench/dev.txt
+  data:
+    protocol: rsi-v2-pilot-64-32
+    counts: {train: 64, dev: 32}
+evaluation:
+  run_test: false
+learning:
+  batch: 16
+  skills_max_chars: 20000
+  dev_feedback_case_limit: 8
+  dev_feedback_max_chars: 60000

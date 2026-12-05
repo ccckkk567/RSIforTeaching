@@ -18,11 +18,9 @@ def backend(model, renderer_name):
     return tinker.ServiceClient().create_sampling_client(base_model=model).result(), renderer
 
 
-def prepare_request(config, messages, tools):
-    from tinker import types
+def render_prompt(renderer, messages, tools):
     from tinker_cookbook.renderers.base import ToolCall
 
-    client, renderer = backend(config["model"], config.get("renderer"))
     system = "\n".join(m["content"] for m in messages if m["role"] == "system")
     chat = renderer.create_conversation_prefix_with_tools([t["function"] for t in tools], system)
     for msg in messages:
@@ -36,17 +34,27 @@ def prepare_request(config, messages, tools):
             item["tool_calls"] = [ToolCall(id=c["id"], function=ToolCall.FunctionBody(
                 name=c["function"]["name"], arguments=json.dumps(c["function"]["arguments"]))) for c in item["tool_calls"]]
         chat.append(item)
-    prompt = renderer.build_generation_prompt(chat)
+    return renderer.build_generation_prompt(chat)
+
+
+def prepare_request(config, messages, tools):
+    from tinker import types
+
+    client, renderer = backend(config["model"], config.get("renderer"))
+    prompt = render_prompt(renderer, messages, tools)
     params = types.SamplingParams(**config["sampling"], stop=renderer.get_stop_sequences())
     return client, renderer, prompt, params
 
 
-async def generate(config, messages, tools=()):
+async def generate(config, messages, tools=(), *, adapt_prompt=None):
     start = time.monotonic()
     try:
         client, renderer, prompt, params = prepare_request(config, messages, tools)
         context = config.get("context_length")
         if context is not None:
+            if adapt_prompt is not None:
+                prompt = adapt_prompt(prompt, lambda msgs: render_prompt(renderer, msgs, tools),
+                                      context, config["sampling"]["max_tokens"])
             requested = prompt.length + config["sampling"]["max_tokens"]
             if requested > context:
                 return Reply(issue=f"Teacher context budget exceeded: {requested} > {context}", issue_kind="context_limit")

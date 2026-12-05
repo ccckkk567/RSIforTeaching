@@ -20,7 +20,8 @@ async def run_rollout(history, student, checkpoint, limits, environment, choose,
                 decision = await choose(request)
                 recorder.decision(index, request, decision)
                 if decision.issue or decision.accepted is None:
-                    if decision.source == "student" and decision.issue_kind == "format" and format_corrections > 0:
+                    if (decision.source == "student" or "continuation" in decision.private) and (
+                            decision.issue_kind == "format" and format_corrections > 0):
                         format_corrections -= 1
                         history.append({"role": "user", "content": "Your last response had an invalid action format. "
                                         "No command was executed. Use an execute call with a command string, "

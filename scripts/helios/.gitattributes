@@ -1,0 +1,4 @@
+inference-python text eol=lf
+training-python text eol=lf
+*.sbatch text eol=lf
+bin/singularity text eol=lf

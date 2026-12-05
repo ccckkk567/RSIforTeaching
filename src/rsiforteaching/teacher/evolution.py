@@ -2,7 +2,7 @@ import asyncio
 
 from rsiforteaching.state import read, write
 from rsiforteaching.teacher.harness import Teacher
-from rsiforteaching.teacher.skills import Update, apply_update, load_skills
+from rsiforteaching.teacher.skills import SkillBudgetExceeded, Update, apply_update, load_skills
 
 
 async def evolve(root, config, memory, state, through, completed, trigger, retry_of=None):
@@ -18,6 +18,9 @@ async def evolve(root, config, memory, state, through, completed, trigger, retry
         if item.get("status") in ("adopted", "no_op"):
             changes.append({"id": path.stem, "summary": item["update"]["summary"], "version": item["version_after"]})
     data = {"new_experiences": memory.interval(after, through), "modifications": changes, "trigger": trigger}
+    limit = config["learning"].get("skills_max_chars")
+    if limit is not None:
+        data["skills_budget"] = {"current_chars": sum(map(len, view["skills"].values())), "limit": limit}
     record = {"trigger": trigger, "round": state["round"], "version_before": version, "memory_after": after,
               "memory_through": through, "reflection_after": state["consumed_reflections"],
               "reflection_through": completed, "history_ids": [r["id"] for r in history], "attempts": []}
@@ -36,7 +39,14 @@ async def evolve(root, config, memory, state, through, completed, trigger, retry
             try:
                 reply = await teacher.structured("evolution", data, call)
                 update = Update.model_validate(reply)
-                adopted = apply_update(root, version, update)
+                try:
+                    adopted = apply_update(root, version, update, limit)
+                except SkillBudgetExceeded as error:
+                    if attempt < config["learning"]["corrections"]:
+                        raise
+                    call["error"] = str(error)
+                    update = Update(summary=str(error) + " Previous skills retained.", writes=[], edits=[], deletes=[])
+                    adopted = version
             except (ValueError, OSError, KeyError, TypeError) as error:
                 call["error"] = str(error)
                 write(path, record)

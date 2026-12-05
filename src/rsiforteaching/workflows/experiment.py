@@ -96,7 +96,7 @@ def advance_round(root, config, n, **fields):
     if n < config["rounds"] and config["method"] != "base":
         update(root, stage="teaching", round=n + 1, **fields)
     else:
-        update(root, stage="test", **fields)
+        update(root, stage="test" if config.get("evaluation", {}).get("run_test", True) else "done", **fields)
 
 
 async def run_experiment(root, config, stop_after=None, resume_training=False):
@@ -131,6 +131,13 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 update(root, stage="export")
             elif stage == "export":
                 dataset = export_sft_dataset(root, config, n)
+                if config["interaction"].get("teaching_plan"):
+                    batch = config["training"]["batch"]
+                    updates = dataset["samples"] // batch * config["training"]["epochs"]
+                    print(f"SFT: {len(dataset['sources'])} successful tasks, {dataset['samples']} samples, "
+                          f"{updates} expected updates", flush=True)
+                    if not updates:
+                        raise ValueError(f"Insufficient successful demonstration steps for batch {batch}")
                 if dataset["samples"]:
                     update(root, stage="train")
                 else:
@@ -159,6 +166,11 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 versions = sorted({s["teacher_version"] for s in data["sources"] if s["teacher_version"] is not None})
                 feedback = {"round": n, "before": dev(state["previous_dev"]), "after": dev(n),
                             "training": read(checkpoint_path), "dataset": data, "teacher_versions": versions}
+                if "dev_feedback_case_limit" in config["learning"]:
+                    from rsiforteaching.evaluation.feedback import diagnostics
+                    feedback["diagnostics"] = diagnostics(feedback["before"], feedback["after"],
+                        config["benchmark"]["splits"]["dev"], config["learning"]["dev_feedback_case_limit"],
+                        config["learning"]["dev_feedback_max_chars"])
                 write(root / "evaluations/dev" / f"feedback_{n:03}.json", feedback)
                 await TeacherLearning(root, config).learn_from_student(feedback)
                 advance_round(root, config, n, previous_dev=n)

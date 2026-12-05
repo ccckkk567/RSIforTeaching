@@ -28,6 +28,10 @@ def load_config(path, method=None, local=None):
         raise ValueError("Unknown method")
     for key in ("assets", "output_root", "project"):
         config[key] = str((path.parent / os.path.expandvars(config[key])).resolve())
+    for section in ("inference", "training"):
+        executable = config.get(section, {}).get("python")
+        if executable and executable.startswith(("./", "../")):
+            config[section]["python"] = str((path.parent / executable).resolve())
     for split, value in config["benchmark"]["splits"].items():
         if value:
             config["benchmark"]["splits"][split] = str((path.parent / os.path.expandvars(value)).resolve())

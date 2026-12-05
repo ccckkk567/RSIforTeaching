@@ -31,7 +31,7 @@ When reviewing a proposal, recognize sound reasoning and useful actions even whe
 
 When demonstrating or revising a response, build on the student's current context and the progress already made.
 
-Produce coherent reasoning and actions that advance the task and provide useful patterns of problem-solving for the student to learn.
+For plan-based teaching, supply a concise diagnosis or verification goal in the current assistant's voice. Let the student construct the action. Keep commands, scripts, patches and handoffs out of the plan. Reassess using actual tool results.
 
 Consider whether the organization, complexity, and granularity of a demonstration are appropriate for the student's current capabilities and the demands of the task.
 

@@ -90,9 +90,14 @@ def summarize(root):
         for item in rows(directory / "teaching_log.jsonl"):
             proposal = item.get("proposal")
             _count(usages, "student", proposal)
+            continuation = item.get("continuation")
+            if continuation and continuation.get("usage"):
+                _count(usages, "student", continuation)
             if entry is not None:
                 ledger = entry["usage"]
                 _count(ledger, "student." + phase, proposal)
+                if continuation and continuation.get("usage"):
+                    _count(ledger, f"student.{phase}.continuation", continuation)
                 if phase == "teaching":
                     for key in ("pre", "post"):
                         _count(ledger, "teacher.teaching", item.get(key))

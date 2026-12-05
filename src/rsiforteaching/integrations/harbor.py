@@ -28,7 +28,10 @@ class RSIHarborAgent(BaseAgent):
         return "0.1.0"
 
     async def setup(self, environment):
-        """This host-side agent requires no task-container installation."""
+        benchmark = self.config["benchmark"]
+        if benchmark["name"] == "swebench-verified" and benchmark.get("git_history_cleanup"):
+            from rsiforteaching.integrations.git_cleanup import clean_trial
+            print(await clean_trial(environment), flush=True)
 
     async def run(self, instruction, environment, context):
         config = self.config
@@ -48,9 +51,9 @@ class RSIHarborAgent(BaseAgent):
         system = "\n".join((assets / name).read_text(encoding="utf-8")
                            for name in ("system.md", config["benchmark"]["prompt"]))
         history = [{"role": "system", "content": system}, {"role": "user", "content": instruction}]
-        student = Student(config["student"])
+        student = Student(config["student"], state["student"])
         async def choose_step(request):
-            selected = await choose(mode, request, student, teacher)
+            selected = await choose(mode, request, student, teacher, plan_protocol=config["interaction"].get("teaching_plan", False))
             calls = [selected.proposal.model_dump()] if selected.proposal else []
             calls.extend(value for value in selected.private.values() if isinstance(value, dict) and "usage" in value)
             for call in calls:
@@ -138,6 +141,9 @@ async def run_job(root, config, phase, round_no, learning=None):
         task = read(directory / "task.json") if (directory / "task.json").exists() else {}
         agent = read(directory / "agent.json") if (directory / "agent.json").exists() else {}
         success, status = verdict(trial, config["benchmark"])
+        if config["benchmark"].get("git_history_cleanup") and not task:
+            # A setup failure precedes run() and must never become a scored model answer.
+            success, status = None, "infrastructure_error"
         if agent.get("stop") in ("environment_error", "runtime_error") or (
             agent.get("stop") == "cancelled"
             and any(e.exception_type == "CancelledError" for e in event.result.recorded_exceptions())

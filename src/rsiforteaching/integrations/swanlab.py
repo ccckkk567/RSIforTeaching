@@ -39,6 +39,10 @@ def round_scalars(entry, method):
             for source, count in entry["behavior"]["counts"].items():
                 payload[f"behavior/{source}_count"] = count
                 payload[f"behavior/{source}_fraction"] = entry["behavior"]["fractions"][source]
+    continuation = entry["usage"].get("student.teaching.continuation")
+    if continuation:
+        payload["behavior/student_continuation_calls"] = continuation["calls"]
+        _tokens(payload, entry["usage"], "student.teaching.continuation", "cost/student_continuation")
     if method == "ours":
         payload.update({"teacher/experiences": evolution["experiences"],
                         "teacher/evolutions": evolution["evolutions"],

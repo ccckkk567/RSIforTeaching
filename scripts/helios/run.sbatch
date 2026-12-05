@@ -1,0 +1,101 @@
+#!/bin/bash
+set -euo pipefail
+set +x
+export PYTHONPATH="$RSI_REPO/src${PYTHONPATH:+:$PYTHONPATH}"
+umask 077
+[[ $(uname -m) == x86_64 ]] || { echo 'Expected x86_64 CPU component' >&2; exit 1; }
+if ! type module >/dev/null 2>&1; then
+    for init in /etc/profile.d/lmod.sh /etc/profile.d/modules.sh; do
+        if [[ -r $init ]]; then source "$init"; break; fi
+    done
+fi
+module load GCCcore/13.3.0 Python/3.12.3
+source "$RSI_CPU_VENV/bin/activate"
+export PATH="$RSI_REPO/scripts/helios/bin:$PATH"
+if [[ -n ${RSI_CREDENTIALS_FILE:-} ]]; then
+    set -a
+    source "$RSI_CREDENTIALS_FILE"
+    set +a
+fi
+# Prevent inherited env passthrough or bind requests from expanding task-container access.
+for var in ${!APPTAINERENV_@} ${!SINGULARITYENV_@} APPTAINER_BIND APPTAINER_BINDPATH SINGULARITY_BIND SINGULARITY_BINDPATH; do
+    unset "$var"
+done
+export RSI_HARBOR_WHEELHOUSE="$RSI_DATA/runtime-assets/harbor-wheelhouse"
+case $1 in
+    run|teach|evaluate)
+        [[ -r "$RSI_HARBOR_WHEELHOUSE/requirements.txt" ]] || {
+            echo "Prepare the Harbor wheelhouse at $RSI_HARBOR_WHEELHOUSE before submitting" >&2
+            exit 1
+        } ;;
+esac
+fields=$(python "$RSI_REPO/scripts/helios/job-config.py" "$@")
+mapfile -t job <<< "$fields"
+export RSI_RUN_ROOT=${job[0]} RSI_OUTPUT_ROOT=${job[1]} RSI_INFERENCE_GPUS=${job[2]} RSI_TRAINING_GPUS=${job[3]}
+export RSI_SLIME=${job[4]} RSI_MODEL=${job[5]}
+export RSI_GPU_COMPONENT=${SLURM_JOB_ID_HET_GROUP_1:?Missing GPU component job ID}
+[[ $RSI_GPU_COMPONENT =~ ^[0-9]+$ ]] || { echo 'Invalid GPU component ID' >&2; exit 1; }
+nodes=$(scontrol show hostnames "${SLURM_JOB_NODELIST_HET_GROUP_1:?Missing GPU component nodes}")
+[[ -n $nodes && $nodes != *$'\n'* ]] || { echo 'Expected exactly one GPU node' >&2; exit 1; }
+export RSI_STUDENT_API_URL="http://$nodes:$(python -c 'import secrets; print(20000 + secrets.randbelow(30000))')/v1"
+RSI_STUDENT_API_KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')
+export RSI_STUDENT_API_KEY
+case $1 in
+    evaluate|check) attempts="$RSI_DATA/logs/helios/attempts" ;;
+    *)
+        mkdir -p -- "$RSI_RUN_ROOT"
+        exec 8>"$RSI_RUN_ROOT/.helios.lock"
+        flock -n 8 || { echo "Another workflow owns $RSI_RUN_ROOT" >&2; exit 1; }
+        attempts="$RSI_RUN_ROOT/logs/attempts"
+        ;;
+esac
+if [[ -n ${RSI_PREDECESSOR:-} ]]; then
+    # afterany also releases successors after TIMEOUT. Do not retry a failed experiment.
+    records=$(sacct -X -n -P -j "$RSI_PREDECESSOR" -o JobID,State)
+    status=$(awk -F'|' -v j="$RSI_PREDECESSOR" '$1==j || $1==j"+0" {print $2;exit}' <<< "$records")
+    case $status in
+        TIMEOUT|COMPLETED) ;;
+        *) echo "No resume after predecessor $RSI_PREDECESSOR state '${status:-unknown}'" >&2; exit 1 ;;
+    esac
+    stage=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["stage"])' "$RSI_RUN_ROOT/state.json")
+    if [[ $stage == done ]]; then echo "Pilot already complete"; exit 0; fi
+    set -- "$@" --resume
+    if [[ $stage == train && -f $RSI_RUN_ROOT/checkpoints/round_001/megatron/latest_checkpointed_iteration.txt &&
+          ! -f $RSI_RUN_ROOT/checkpoints/round_001/checkpoint.json ]]; then
+        set -- "$@" --resume-training
+    fi
+fi
+mkdir -p -- "$attempts" "$RSI_OUTPUT_ROOT"
+RSI_ATTEMPT=$(mktemp -d "$attempts/$SLURM_JOB_ID.XXXXXXXX")
+export RSI_ATTEMPT
+if [[ -f "$RSI_REPO/.archive-revision" && ! -d "$RSI_REPO/.git" ]]; then
+    read -r RSI_CODE_REVISION < "$RSI_REPO/.archive-revision"
+    [[ $RSI_CODE_REVISION =~ ^[0-9a-f]{40}$ ]] || exit 1
+else
+    RSI_CODE_REVISION=$(git -C "$RSI_REPO" rev-parse HEAD)
+fi
+export RSI_CODE_REVISION
+export TMPDIR="$RSI_ATTEMPT/cpu-tmp"
+mkdir -p -- "$TMPDIR"
+printf 'CPU %s, GPU component %s on %s, attempt %s\n' "$(hostname)" "$RSI_GPU_COMPONENT" "$nodes" "$RSI_ATTEMPT"
+RSI_SANDBOX_ROOT=$(mktemp -d "/tmp/rsi-harbor-$SLURM_JOB_ID.XXXXXXXX")
+export RSI_SANDBOX_ROOT
+cleanup() {
+    local rc=$?
+    trap - EXIT
+    bash "$RSI_REPO/scripts/helios/gpu-python.sh" cleanup || { (( rc != 0 )) || rc=1; }
+    rm -rf -- "$RSI_SANDBOX_ROOT" || { (( rc != 0 )) || rc=1; }
+    exit "$rc"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+export APPTAINER_TMPDIR="$RSI_SANDBOX_ROOT/build-tmp"
+mkdir -- "$APPTAINER_TMPDIR"
+if [[ $1 == check ]]; then
+    while [[ $1 != -- ]]; do shift; done
+    shift
+    "$@"
+else
+    python -u -m rsiforteaching.cli "$@"
+fi
