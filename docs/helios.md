@@ -64,11 +64,11 @@ sacct -X -j "$BUILD_JOB" --format=JobID,State,Elapsed,ExitCode
 
 ## 用只读训练镜像续跑当前两组实验
 
-以下普通提交适用于共用原 checkout 的旧作业均已退出、且原 checkout 已快进到指定修复提交的情形。0.8B 作业 27372820 在第 1 轮 SFT 首次更新前报告梯度 NaN，优先按其持久状态恢复。4B 作业 27372822 最后已知在教学，可以继续运行。先查看现场，两组实验分别选择恢复参数。
+以下普通提交适用于共用原 checkout 的旧作业均已退出、且原 checkout 已快进到指定修复提交的情形。0.8B 作业 27373618 完成第 1 轮 SFT 的 114 次更新，导出 hf_113、写入 checkpoint.json 并进入 Dev，之后达到 6 小时时限。4B 作业 27373620 在本轮教学收尾时有三条 Rollout Reflection 超出上下文预算。先查看各自当前的 state 和同轮 checkpoint，再分别恢复，已 done 的实验无需提交。
 
 ```bash
 squeue -u "$USER" -n rsi-helios -o '%.18i %.18P %.10T %.10M %.10l %R'
-sacct -X -j 27372820,27372822 --format=JobID,State,Elapsed,Timelimit,ExitCode
+sacct -X -j 27373618,27373620 --format=JobID,State,Elapsed,Timelimit,ExitCode
 ```
 
 ```bash
@@ -149,3 +149,13 @@ wrapper 使用 `--no-gradient-accumulation-fusion` 在构造模型前关闭线�
 新 actor 首个实际优化步额外检查每层、self_attention 和 MLP 的输入、输出及其梯度，包括未监督行和 padding。正常运行不逐层打印。重算沿用原微批编号。若原生 bucket 检查失败，保留原摘要，并按回调顺序报告首次观测到的异常边界和最多 8 条异常记录。原始 forward 与重算分别标记，未观测的字段保持 `not_observed`。输入梯度可能含残差贡献，观测顺序不能单独证明具体 kernel 的因果责任。若所有已观测边界均有限，应进一步检查参数权重梯度和累计缓冲区。
 
 以完整 optimizer update、有限 loss 和 grad_norm、进入下一训练步为验收依据。下一步开始时会打印 `first-step decoder diagnostics disabled` 并移除层级观察。保留 masked Head 及原生检查。首步耗时包含诊断开销，不作为正常吞吐。后续照常观察 checkpoint、HF 导出和 Dev。
+
+## 4B 教学收尾时的 Reflection 预算
+
+作业 27373620 的三条错误显示的是完整渲染输入加预留输出。当前窗口 262144、输出预留 16384，输入最多 245760 token。代码逐请求从配置计算预算，并用同一个 Tinker renderer 计入 system、Skills、Memory、轨迹、JSON 包装和特殊 token。超限判定发生在采样前。仅凭这三条总数无法判断主要占用来自哪些字段。
+
+仅 Rollout Reflection 使用 `rollout-evidence-v1`。能放下的原请求原样发送。超限时才创建副本，将同一步与 accepted 完全规范化等价的 proposal.response 或 Teacher 决策中的 task_response 替换为本请求内的引用。不同的提案保留。仍超限时，先截取长 reasoning，再按需截取 observation 的 stdout/stderr。各类共用一个保留字符数上限，两端取原文，中间显式标注本次省略。最低分别保留 1024 和 2048 个 Unicode 字符，短字段不变。每类从最低可用候选出发最多细搜 6 次，使用实测合格的候选。最终仍超限则记录 context_limit，不采样、不提交空经验。
+
+对于超限请求，主日志打印 `Reflection input:` 及适配前后长度，reflection.json 的 call.input_budget 保存实际模式、是否有损和各字段的字符计数（不含新增标记）。被省略的内容对该次 Teacher 不可见，可能影响之后的经验和 Skills。原始文件、SFT 样本来源、受保护字段以及 Evolution 和 Student-learning Reflection 的输入规则保持原样。
+
+若 4B 仍在 teaching，用普通 `--resume` 复用已持久化的有效任务结果、补齐失败或缺失的 Reflection；缺少有效结果的任务由原流程处理。旧错误保留在 previous_attempts。以当前轮有效 result、成功提交的 experience_ids 和阶段推进验收，不能用 reflections=253 推算已评分任务数。剩余 Evolution 可能不产生新版本。0.8B 独立按当前阶段恢复，只有在当前轮 train 中确有匹配迭代与数据游标时才加 `--resume-training`。
