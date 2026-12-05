@@ -1,4 +1,3 @@
-name: pilot-v2-swegym-64-32-r1
 output_root: /net/scratch/hscra/plgrid/plgrunqilin/fat01/outputs/helios
 tracking: {mode: online, project: RSIforTeaching, workspace: null}
 benchmark:

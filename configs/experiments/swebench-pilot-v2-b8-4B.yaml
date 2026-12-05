@@ -1,0 +1,11 @@
+includes:
+  - defaults.yaml
+  - ../models/qwen3.5-4B.yaml
+  - ../benchmarks/swebench.yaml
+  - ../training/full-sft.yaml
+  - pilot-v2.yaml
+
+name: pilot-v2-swegym-64-32-r1-b8
+learning:
+  batch: 8
+  reflection_concurrency: 2
