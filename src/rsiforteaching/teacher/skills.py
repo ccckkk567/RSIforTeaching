@@ -46,7 +46,11 @@ def edited_text(original, op):
     return original[:start] + op.new_text + original[start + len(op.old_text):]
 
 
-def apply_update(root, version, change):
+class SkillBudgetExceeded(ValueError):
+    pass
+
+
+def apply_update(root, version, change, max_chars=None):
     if not (change.writes or change.edits or change.deletes):
         return version
     old = snapshot(root, version)
@@ -77,5 +81,10 @@ def apply_update(root, version, change):
             file.write_text(edited_text(original, op), encoding="utf-8")
         for name in change.deletes:
             target(name, "delete").unlink()
+        if max_chars is not None:
+            size = sum(len(p.read_text(encoding="utf-8")) for p in skills.rglob("*") if p.is_file())
+            if size > max_chars:
+                raise SkillBudgetExceeded(f"Candidate skills total {size} characters, limit {max_chars}. "
+                                          "Merge, shorten or delete existing rules.")
         candidate.rename(snapshot(root, version + 1).parent)
     return version + 1

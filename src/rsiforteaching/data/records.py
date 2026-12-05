@@ -1,4 +1,5 @@
 import json
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -48,6 +49,23 @@ class Response(Record):
                     "name": c.name, "arguments": c.arguments}} for c in self.tool_calls]}
 
 
+class TeachingPlan(Record):
+    reasoning: str
+    content: str = ""
+
+    @model_validator(mode="after")
+    def validate_prefix(self):
+        self.reasoning, self.content = self.reasoning.strip(), self.content.strip()
+        text = self.reasoning + "\n" + self.content
+        if not text.strip() or re.search(
+            r'(?im)```|<\|im_|</?(?:think|tool_call|function[=>]|parameter=)|^\s*(?:diff --git|@@ |#!)|'
+            r'"(?:tool_calls|command|arguments)"\s*:|\bstudent next\b|\boracle\s*:|'
+            r'(?:^\s*(?:\$\s*)?|`|\b(?:run|execute)\s+)(?:git|grep|rg|pytest|python3?|sed|bash|cat|cd)\s+\S',
+            text):
+            raise ValueError("Expected a task-level reasoning/content plan without commands, patches or handoffs")
+        return self
+
+
 class Request(Record):
     messages: list[dict]
     tools: list[dict]
@@ -75,6 +93,9 @@ class Reply(Record):
 
 
 class Selection(Record):
+    reasoning_source: Literal["teacher", "student"] | None = None
+    content_prefix_source: Literal["teacher", "student"] | None = None
+    tool_calls_source: Literal["teacher", "student", "none"] | None = None
     source: Literal["student", "teacher_act", "revise", "expert"]
     accepted: Response | None = None
     proposal: Reply | None = None

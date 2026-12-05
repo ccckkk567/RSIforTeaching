@@ -3,6 +3,7 @@ set -euo pipefail
 umask 077
 (( $# )) || { echo 'Usage: submit.sh run|teach|train|export-sft|evaluate|check ...' >&2; exit 2; }
 export RSI_REPO=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
+export PYTHONPATH="$RSI_REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 export RSI_ROOT=${RSI_ROOT:-/net/home/plgrid/plgrunqilin/fat01}
 export RSI_DATA=${RSI_DATA:-/net/scratch/hscra/plgrid/plgrunqilin/fat01}
 export RSI_GROUP=${RSI_GROUP:-/net/storage/pr3/plgrid/plggdvps/plgrunqilin/fat01/RSIforTeaching}
@@ -28,10 +29,16 @@ vars=RSI_ROOT,RSI_REPO,RSI_GROUP,RSI_DATA,RSI_CPU_VENV,RSI_ARM_SIF,RSI_ARM_ENV,R
 for name in RSI_CREDENTIALS_FILE HF_TOKEN TINKER_API_KEY SWANLAB_API_KEY; do
     [[ ! -v $name ]] || vars+=",$name"
 done
-id=$(sbatch --parsable --export="$vars" --chdir="$PWD" --output="$logs/%j.out" \
+dependency=()
+if [[ -n ${RSI_PREDECESSOR:-} ]]; then
+    [[ $RSI_PREDECESSOR =~ ^[1-9][0-9]*$ ]] || exit 2
+    dependency=(--dependency="afterany:$RSI_PREDECESSOR")
+    vars+=,RSI_PREDECESSOR
+fi
+id=$(sbatch "${dependency[@]}" --parsable --export="$vars" --chdir="$PWD" --output="$logs/%j.out" \
     --job-name=rsi-helios --partition=plgrid --account=plggdvps01-cpu --qos=normal \
     --nodes=1 --ntasks=1 --cpus-per-task="$cpu_cores" --mem="$cpu_mem" --time="$wall" : \
-    --partition=plgrid-gpu-gh200 --account=plggdvps01-gpu-gh200 --qos=lip \
+    "${dependency[@]}" --partition=plgrid-gpu-gh200 --account=plggdvps01-gpu-gh200 --qos=lip \
     --nodes=1 --ntasks=1 --cpus-per-task="$RSI_GPU_CORES" --gres="gpu:$RSI_GPU_COUNT" \
     --mem="$RSI_GPU_MEM" --time="$wall" "$RSI_REPO/scripts/helios/run.sbatch" "$@")
 id=${id%%;*}

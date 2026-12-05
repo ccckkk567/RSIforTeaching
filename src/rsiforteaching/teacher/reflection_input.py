@@ -65,11 +65,12 @@ def _deduplicate(evidence):
         if accepted is None:
             continue
         ref = {"$ref": f"#/evidence/events/{i}/accepted"}
-        proposal = row.get("proposal")
-        if (isinstance(proposal, dict) and not proposal.get("issue") and not proposal.get("issue_kind")
-                and _normalized(proposal.get("response")) == accepted):
-            proposal["response"] = ref
-            count += 1
+        for key in ("proposal", "continuation"):
+            reply = row.get(key)
+            if (isinstance(reply, dict) and not reply.get("issue") and not reply.get("issue_kind")
+                    and _normalized(reply.get("response")) == accepted):
+                reply["response"] = ref
+                count += 1
         for phase in ("pre", "post"):
             decision = _decision(row.get(phase), phase)
             if decision and _normalized(decision["task_response"]) == accepted:
@@ -112,14 +113,14 @@ def _clip(view, reasoning, output):
             for key in ("stdout", "stderr"):
                 field(event.get("result"), key, path + ".result", "output", output)
     for i, row in enumerate(evidence["teaching"]):
-        for phase in ("proposal", "pre", "post"):
+        for phase in ("proposal", "continuation", "pre", "post"):
             reply = row.get(phase)
             if not isinstance(reply, dict):
                 continue
             path = f"evidence.teaching[{i}].{phase}.response"
             response = reply.get("response")
             field(response, "reasoning", path, "reasoning", reasoning)
-            if phase != "proposal" and (decision := _decision(reply, phase)):
+            if phase in ("pre", "post") and (decision := _decision(reply, phase)):
                 if field(decision["task_response"], "reasoning", path + ".content(JSON).task_response",
                          "reasoning", reasoning):
                     response["content"] = json.dumps(decision, ensure_ascii=False)

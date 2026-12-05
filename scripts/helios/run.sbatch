@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 set +x
+export PYTHONPATH="$RSI_REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 umask 077
 [[ $(uname -m) == x86_64 ]] || { echo 'Expected x86_64 CPU component' >&2; exit 1; }
 if ! type module >/dev/null 2>&1; then
@@ -48,6 +49,22 @@ case $1 in
         attempts="$RSI_RUN_ROOT/logs/attempts"
         ;;
 esac
+if [[ -n ${RSI_PREDECESSOR:-} ]]; then
+    # afterany also releases successors after TIMEOUT. Do not retry a failed experiment.
+    records=$(sacct -X -n -P -j "$RSI_PREDECESSOR" -o JobID,State)
+    status=$(awk -F'|' -v j="$RSI_PREDECESSOR" '$1==j || $1==j"+0" {print $2;exit}' <<< "$records")
+    case $status in
+        TIMEOUT|COMPLETED) ;;
+        *) echo "No resume after predecessor $RSI_PREDECESSOR state '${status:-unknown}'" >&2; exit 1 ;;
+    esac
+    stage=$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["stage"])' "$RSI_RUN_ROOT/state.json")
+    if [[ $stage == done ]]; then echo "Pilot already complete"; exit 0; fi
+    set -- "$@" --resume
+    if [[ $stage == train && -f $RSI_RUN_ROOT/checkpoints/round_001/megatron/latest_checkpointed_iteration.txt &&
+          ! -f $RSI_RUN_ROOT/checkpoints/round_001/checkpoint.json ]]; then
+        set -- "$@" --resume-training
+    fi
+fi
 mkdir -p -- "$attempts" "$RSI_OUTPUT_ROOT"
 RSI_ATTEMPT=$(mktemp -d "$attempts/$SLURM_JOB_ID.XXXXXXXX")
 export RSI_ATTEMPT

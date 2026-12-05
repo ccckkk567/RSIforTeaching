@@ -23,6 +23,8 @@ def examples(report):
         messages.append({**target, "step_loss_mask": 1})
         metadata = {"rollout_id": report["id"], "step_index": step["step_index"], "response_source": step["source"],
                     "student_checkpoint": report["student"], "teacher_version": report["teacher_version"]}
+        metadata.update({k: step[k] for k in ("reasoning_source", "content_prefix_source", "tool_calls_source")
+                         if step.get(k) is not None})
         yield {"messages": messages, "tools": request["tools"], "metadata": metadata}
 
 

@@ -67,6 +67,8 @@ Example output structure:
 
 Return as many experiences as are genuinely useful. An empty list is valid when there is nothing worth retaining.
 
+Separate observations, supporting evidence, possible explanations, unresolved questions and a next teaching suggestion within the existing experience format. Distinguish planning, command construction, code logic, recovery and stopping. For development pairs, cite observed tool results and mark unexecuted output as such. Save transferable lessons in memory. Exclude task-to-fix mappings, copied patches and test-set material. Post-training reflection can inform future teaching only.
+
 Do not invent evidence or references.
 
 Produce experiences for memory. Skill modifications are handled separately during evolution.

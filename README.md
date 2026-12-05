@@ -1,5 +1,7 @@
 # RSIforTeaching
 
+[V2 Pilot 的配置、Helios 提交和查看进度](docs/helios-pilot-v2.md)。两个模型共享 SWE-Gym Train64 / Dev32，运行一轮，跳过 Test。
+
 面向 SWE-bench Verified 和 Terminal-Bench 的教学与全参数 SFT 实验。Teacher 使用固定的 Kimi K3.1-Pro，通过反思经验和修改 Skills 学习。Student 使用 Qwen3.5-0.8B 或 4B，通过成功教学轨迹更新权重。Harbor 提供任务环境和 verifier。
 
 ## 在 HPC 首次运行

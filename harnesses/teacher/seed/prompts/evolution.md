@@ -34,6 +34,8 @@ You are not required to preserve the original organization or number of skills.
 
 The current skill collection is inherited from the previous version. Files that you do not modify remain unchanged.
 
+When a skills_budget is supplied, it covers all active files combined. Merge overlapping advice, refine when it applies and remove obsolete details. Prefer editing existing rules. An empty update is useful when no transferable lesson was learned. Splitting files does not increase the budget.
+
 Only skill files are editable through this protocol. The fixed prompts and operating interfaces remain unchanged.
 
 # Skill Update Protocol

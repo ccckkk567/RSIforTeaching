@@ -13,7 +13,7 @@ def rollout_evidence(report):
         events.append({k: v for k, v in entry.items() if k != "request"})
     teaching = []
     for entry in rows(directory / "teaching_log.jsonl"):
-        for key in ("pre", "post", "proposal", "expert"):
+        for key in ("pre", "post", "proposal", "expert", "continuation"):
             if isinstance(entry.get(key), dict):
                 entry[key] = teacher_reply_view(entry[key])
         teaching.append(entry)

@@ -1,0 +1,144 @@
+"""Paired Dev evidence with a bounded prompt footprint. Never read verifier tests or solutions."""
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from rsiforteaching.state import read, rows
+
+
+def clip(value, limit):
+    if not isinstance(value, str):
+        value = json.dumps(value, ensure_ascii=False)
+    if len(value) <= limit:
+        return value
+    half = limit // 2
+    return value[:half] + f" …[truncated, original {len(value)} chars]… " + value[-half:]
+
+
+def inspect_trial(item):
+    path = Path(item["result"])
+    result = read(path)
+    if (result["task"], result["status"], result["phase"]) != (item["task"], item["status"], "dev"):
+        raise ValueError(f"Inconsistent Dev evidence at {path}")
+    directory = path.parent
+    agent = read(directory / "agent.json")
+    calls, events, seen = {}, {}, {}
+    summary = dict(status=result["status"], stop=agent["stop"], steps=0, tools=0, nonzero=0,
+                   cross_step_repeats=0, repeated_lines=0, issues={}, tokens={})
+    for e in rows(directory / "trajectory.jsonl"):
+        idx = e["step_index"]
+        if e["event"] == "decision":
+            answer = e.get("accepted")
+            events[idx] = {"step": idx, "results": []}
+            if answer:
+                summary["steps"] += 1
+                for key in ("reasoning", "content"):
+                    events[idx][key] = clip(answer[key], 180)
+                for call in answer.get("tool_calls", []):
+                    calls[idx, call["id"]] = call["arguments"]["command"]
+        elif e["event"] == "observation":
+            cmd = calls[idx, e["tool_call_id"]]
+            obs = e["result"]
+            summary["tools"] += 1
+            summary["nonzero"] += int(obs["return_code"] != 0)
+            if cmd in seen and seen[cmd] < idx:
+                summary["cross_step_repeats"] += 1
+            seen.setdefault(cmd, idx)
+            events[idx]["results"].append({"command": clip(cmd, 220), "rc": obs["return_code"],
+                                         "stdout": clip(obs["stdout"] or "", 140),
+                                         "stderr": clip(obs["stderr"] or "", 140)})
+    issues, tokens = Counter(), Counter()
+    first = None
+    for e in rows(directory / "teaching_log.jsonl"):
+        idx = e["step_index"]
+        for key in ("proposal", "continuation"):
+            reply = e.get(key)
+            if not reply:
+                continue
+            usage = reply.get("usage", {})
+            tokens.update({k: usage[k] for k in ("prompt_tokens", "completion_tokens") if usage.get(k) is not None})
+            raw = reply.get("raw")
+            choices = raw.get("choices", []) if isinstance(raw, dict) else []
+            msg = choices[0].get("message") if choices else raw
+            # Count exact repeated nonblank lines (>=12 chars) separately within each response.
+            pieces = []
+            if isinstance(msg, dict):
+                pieces += [msg.get("reasoning_content"), msg.get("content")]
+                for call in msg.get("tool_calls") or []:
+                    args = call.get("function", {}).get("arguments", "")
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except ValueError:
+                            pass
+                    pieces.append(args.get("command") if isinstance(args, dict) else args)
+            elif isinstance(msg, str):
+                pieces.append(msg)
+            lines = Counter(line.strip() for piece in pieces if isinstance(piece, str)
+                            for line in piece.splitlines() if len(line.strip()) >= 12)
+            repeated = sum(n - 1 for n in lines.values())
+            summary["repeated_lines"] += repeated
+            issue = reply.get("issue_kind")
+            if issue:
+                issues[issue] += 1
+            if issue or repeated:
+                if first is None:
+                    first = idx
+                events[idx]["generation"] = {"issue": issue, "finish": reply.get("finish_reason"),
+                    "repeated_line": clip(lines.most_common(1)[0][0], 96) if repeated else None,
+                    "raw_message": clip(msg, 430)}
+    summary.update(issues=dict(issues), tokens=dict(tokens))
+    selected = list(dict.fromkeys(([first] if first is not None else []) + sorted(events)[-2:]))
+    detail = {"termination": clip(agent.get("detail") or agent["stop"], 180), "steps": []}
+    for idx in selected:
+        ev = events[idx]
+        results = ev["results"]
+        detail["steps"].append({**ev, "results": results[:1] + (results[-1:] if len(results) > 1 else []),
+                                "omitted_results": max(0, len(results) - 2)})
+    return summary, detail
+
+
+def diagnostics(before, after, manifest, case_limit, max_chars):
+    order = [Path(p).name for p in Path(manifest).read_text(encoding="utf-8").splitlines()
+             if p.strip() and not p.startswith("#")]
+    pairs, details, groups = [], {}, defaultdict(list)
+    indices = []
+    for metrics in (before, after):
+        index = {r["task"]: r for r in metrics["tasks"]}
+        if set(index) != set(order) or len(index) != len(metrics["tasks"]):
+            raise ValueError("Dev metrics must match the fixed manifest exactly")
+        indices.append(index)
+    labels = {(True, True): "retained", (True, False): "regressed",
+              (False, True): "gained", (False, False): "still_failed"}
+    for task in order:
+        (a, x), (b, y) = (inspect_trial(index[task]) for index in indices)
+        label = labels[a["status"] == "passed", b["status"] == "passed"]
+        pairs.append({"task": task, "class": label, "before": a, "after": b})
+        groups[label].append(task)
+        if any(s["stop"] == "context_limit" or s["issues"] for s in (a, b)):
+            groups["abnormal termination or generation"].append(task)
+        details[task] = {"task": task, "before": x, "after": y}
+    output = {"pairs": pairs, "counts": dict(Counter(p["class"] for p in pairs)), "cases": [],
+              "omitted_cases": len(order),
+              "definitions": "Cross-step repeats count executed exact commands seen in earlier steps. "
+                             "Repeated lines count extra identical stripped lines of at least 12 characters "
+                             "within each generation. Neither repetition nor nonzero exit implies an error."}
+    def fits():
+        return len(json.dumps(output, ensure_ascii=False)) <= max_chars
+    if not fits():
+        raise ValueError("All paired summaries exceed the configured Dev evidence budget")
+    used = set()
+    for i in range(len(order)):
+        for reason in ("regressed", "gained", "abnormal termination or generation", "retained", "still_failed"):
+            if i >= len(groups[reason]) or len(used) >= case_limit:
+                continue
+            task = groups[reason][i]
+            if task in used:
+                continue
+            output["cases"].append({**details[task], "selected_for": reason})
+            if fits():
+                used.add(task)
+                output["omitted_cases"] -= 1
+            else:
+                output["cases"].pop()
+    return output
