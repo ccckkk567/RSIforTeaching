@@ -2,35 +2,24 @@
 
 两个模型均从原始 HF 权重、新版 seed Skills 和空 Memory 开始。Dev0 和 Dev1 使用同一组 SWE-Gym 32 题。教学使用 SWE-Gym 64 题。仅运行 Ours，成功轨迹导出后进行一轮全参数 BF16 SFT，随后执行 Dev1、反馈和演化，进入 done。本轮不运行 Test。输出路径中的 swebench-verified 是继承的目录名。
 
-## 本地打包和上传
+## 通过 GitHub 同步代码
 
-从项目 main 上已审阅的提交打包，只包含跟踪的代码、配置和 harness。以下命令由操作者在 PowerShell 执行。
+本地在 main 开发，适用的改动同步到 GitHub 上的 hpc/helios，并保留该分支的部署配置和运行脚本。Helios 的现有 checkout 从 origin/hpc/helios 快进更新。模型、环境和实验输出沿用 SCRATCH。后续更新代码时继续使用同样的 GitHub 流程。
 
-~~~powershell
-Set-Location C:\Users\19096\Desktop\RSIforTraining
-git show --stat HEAD
-$pkg = "$HOME\Downloads\rsi-pilot-v2-20261205.tar.gz"
-git archive --format=tar.gz -o $pkg HEAD -- .archive-revision src scripts configs harnesses
-if ($LASTEXITCODE -ne 0) { throw "git archive failed" }
-scp $pkg helios-login02:/net/scratch/hscra/plgrid/plgrunqilin/fat01/
-~~~
+## 在 Helios 登录节点拉取并提交
 
-## 登录 Helios 后部署和提交
-
-以下代码只执行一次。它在 SCRATCH 上解包到新目录，通过符号链接复用已部署的任务，不切换原 checkout 或修改 CPU 环境。作业通过 PYTHONPATH 导入本次发布的代码。
+由操作者执行。第一条检查可防止在错误的分支上拉取。拉取要求可以快进，遇到分叉会停止并保留本地提交。请在同一 checkout 没有正在使用其代码的作业时更新。
 
 ~~~bash
 (
   set -euo pipefail
-  data=/net/scratch/hscra/plgrid/plgrunqilin/fat01
-  old=/net/home/plgrid/plgrunqilin/fat01/code/RSIforTeaching
-  release="$data/code/rsi-pilot-v2-20261205"
-  test -d "$old/benchmark_data/tasks/swegym"
-  mkdir -p "$data/code"
-  mkdir "$release"
-  tar -xzf "$data/rsi-pilot-v2-20261205.tar.gz" -C "$release"
-  ln -s "$(realpath -e "$old/benchmark_data")" "$release/benchmark_data"
-  cd "$release"
+  cd /net/home/plgrid/plgrunqilin/fat01/code/RSIforTeaching
+  test "$(git branch --show-current)" = "hpc/helios" || {
+    echo "当前分支不是 hpc/helios，已停止" >&2
+    exit 1
+  }
+  git pull --ff-only origin hpc/helios
+  git log -1 --oneline
   bash scripts/helios/submit-pilot-v2.sh
 )
 ~~~

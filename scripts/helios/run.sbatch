@@ -68,12 +68,7 @@ fi
 mkdir -p -- "$attempts" "$RSI_OUTPUT_ROOT"
 RSI_ATTEMPT=$(mktemp -d "$attempts/$SLURM_JOB_ID.XXXXXXXX")
 export RSI_ATTEMPT
-if [[ -f "$RSI_REPO/.archive-revision" && ! -d "$RSI_REPO/.git" ]]; then
-    read -r RSI_CODE_REVISION < "$RSI_REPO/.archive-revision"
-    [[ $RSI_CODE_REVISION =~ ^[0-9a-f]{40}$ ]] || exit 1
-else
-    RSI_CODE_REVISION=$(git -C "$RSI_REPO" rev-parse HEAD)
-fi
+RSI_CODE_REVISION=$(git -C "$RSI_REPO" rev-parse HEAD)
 export RSI_CODE_REVISION
 export TMPDIR="$RSI_ATTEMPT/cpu-tmp"
 mkdir -p -- "$TMPDIR"
