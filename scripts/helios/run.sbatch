@@ -4,12 +4,7 @@ set +x
 export PYTHONPATH="$RSI_REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 umask 077
 [[ $(uname -m) == x86_64 ]] || { echo 'Expected x86_64 CPU component' >&2; exit 1; }
-if ! type module >/dev/null 2>&1; then
-    for init in /etc/profile.d/lmod.sh /etc/profile.d/modules.sh; do
-        if [[ -r $init ]]; then source "$init"; break; fi
-    done
-fi
-module load GCCcore/13.3.0 Python/3.12.3
+source "$RSI_REPO/scripts/helios/cpu-modules.sh"
 source "$RSI_CPU_VENV/bin/activate"
 export PATH="$RSI_REPO/scripts/helios/bin:$PATH"
 if [[ -n ${RSI_CREDENTIALS_FILE:-} ]]; then

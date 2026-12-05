@@ -3,6 +3,7 @@ set -euo pipefail
 umask 077
 (( $# )) || { echo 'Usage: submit.sh run|teach|train|export-sft|evaluate|check ...' >&2; exit 2; }
 export RSI_REPO=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
+source "$RSI_REPO/scripts/helios/cpu-modules.sh"
 export PYTHONPATH="$RSI_REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 export RSI_ROOT=${RSI_ROOT:-/net/home/plgrid/plgrunqilin/fat01}
 export RSI_DATA=${RSI_DATA:-/net/scratch/hscra/plgrid/plgrunqilin/fat01}
