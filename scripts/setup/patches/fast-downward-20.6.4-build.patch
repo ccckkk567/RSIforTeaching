@@ -1,0 +1,6 @@
+--- a/setup.py
++++ b/setup.py
+@@ -11 +11,2 @@
+-subprocess.check_call(['python', 'build.py', '--library'], cwd=BASEPATH)
++subprocess.check_call([sys.executable, 'build.py', '--library',
++                       '-j' + os.environ.get('SLURM_CPUS_PER_TASK', '8')], cwd=BASEPATH)

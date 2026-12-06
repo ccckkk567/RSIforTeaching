@@ -1,3 +1,4 @@
+name: alfworld-gh200-pilot-64-32-r1-b8
 output_root: /net/scratch/hscra/plgrid/plgrunqilin/fat01/outputs/helios
 tracking: {mode: online, project: RSIforTeaching, workspace: null}
 benchmark:
@@ -9,7 +10,7 @@ student:
 inference:
   python: ../../scripts/helios/inference-python
   tp: 1
-  bind_host: 0.0.0.0
+  bind_host: 127.0.0.1
   readiness: log-and-http
   startup_timeout: 1800
   extra_args: [--attention-backend, triton, --mm-attention-backend, triton_attn]
