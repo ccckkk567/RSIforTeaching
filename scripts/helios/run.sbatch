@@ -16,18 +16,20 @@ fi
 for var in ${!APPTAINERENV_@} ${!SINGULARITYENV_@} APPTAINER_BIND APPTAINER_BINDPATH SINGULARITY_BIND SINGULARITY_BINDPATH; do
     unset "$var"
 done
-export RSI_HARBOR_WHEELHOUSE="$RSI_DATA/runtime-assets/harbor-wheelhouse"
-case $1 in
-    run|teach|evaluate)
-        [[ -r "$RSI_HARBOR_WHEELHOUSE/requirements.txt" ]] || {
-            echo "Prepare the Harbor wheelhouse at $RSI_HARBOR_WHEELHOUSE before submitting" >&2
-            exit 1
-        } ;;
-esac
 fields=$(python "$RSI_REPO/scripts/helios/job-config.py" "$@")
 mapfile -t job <<< "$fields"
+if [[ ${job[6]} == harbor ]]; then
+    export RSI_HARBOR_WHEELHOUSE="$RSI_DATA/runtime-assets/harbor-wheelhouse"
+    case $1 in
+        run|teach|evaluate)
+            [[ -r "$RSI_HARBOR_WHEELHOUSE/requirements.txt" ]] || {
+                echo "Prepare the Harbor wheelhouse at $RSI_HARBOR_WHEELHOUSE before submitting" >&2
+                exit 1
+            } ;;
+    esac
+fi
 export RSI_RUN_ROOT=${job[0]} RSI_OUTPUT_ROOT=${job[1]} RSI_INFERENCE_GPUS=${job[2]} RSI_TRAINING_GPUS=${job[3]}
-export RSI_SLIME=${job[4]} RSI_MODEL=${job[5]}
+export RSI_SLIME=${job[4]} RSI_MODEL=${job[5]} RSI_RUNNER=${job[6]}
 export RSI_GPU_COMPONENT=${SLURM_JOB_ID_HET_GROUP_1:?Missing GPU component job ID}
 [[ $RSI_GPU_COMPONENT =~ ^[0-9]+$ ]] || { echo 'Invalid GPU component ID' >&2; exit 1; }
 nodes=$(scontrol show hostnames "${SLURM_JOB_NODELIST_HET_GROUP_1:?Missing GPU component nodes}")
@@ -68,20 +70,24 @@ export RSI_CODE_REVISION
 export TMPDIR="$RSI_ATTEMPT/cpu-tmp"
 mkdir -p -- "$TMPDIR"
 printf 'CPU %s, GPU component %s on %s, attempt %s\n' "$(hostname)" "$RSI_GPU_COMPONENT" "$nodes" "$RSI_ATTEMPT"
-RSI_SANDBOX_ROOT=$(mktemp -d "/tmp/rsi-harbor-$SLURM_JOB_ID.XXXXXXXX")
-export RSI_SANDBOX_ROOT
+if [[ ${job[6]} == harbor ]]; then
+    RSI_SANDBOX_ROOT=$(mktemp -d "/tmp/rsi-harbor-$SLURM_JOB_ID.XXXXXXXX")
+    export RSI_SANDBOX_ROOT
+    export APPTAINER_TMPDIR="$RSI_SANDBOX_ROOT/build-tmp"
+    mkdir -- "$APPTAINER_TMPDIR"
+fi
 cleanup() {
     local rc=$?
     trap - EXIT
     bash "$RSI_REPO/scripts/helios/gpu-python.sh" cleanup || { (( rc != 0 )) || rc=1; }
-    rm -rf -- "$RSI_SANDBOX_ROOT" || { (( rc != 0 )) || rc=1; }
+    if [[ ${job[6]} == harbor ]]; then
+        rm -rf -- "$RSI_SANDBOX_ROOT" || { (( rc != 0 )) || rc=1; }
+    fi
     exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
-export APPTAINER_TMPDIR="$RSI_SANDBOX_ROOT/build-tmp"
-mkdir -- "$APPTAINER_TMPDIR"
 if [[ $1 == check ]]; then
     while [[ $1 != -- ]]; do shift; done
     shift

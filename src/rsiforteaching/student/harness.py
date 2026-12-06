@@ -21,14 +21,14 @@ def token_length(messages, tools, checkpoint, generation_prompt):
     return len(ids)
 
 
-def build_request(history, student):
+def build_request(history, student, tools=None):
     messages = deepcopy(history)
     for message in messages:
         if message["role"] == "assistant" and not student["preserve_history_cot"]:
             message["reasoning_content"] = ""
     generation = {**student["generation"], "model": student["served_name"],
                   "chat_template_kwargs": {"enable_thinking": True}}
-    return Request(messages=messages, tools=TOOLS, generation=generation)
+    return Request(messages=messages, tools=TOOLS if tools is None else tools, generation=generation)
 
 
 async def execute(environment, call, timeout, command_setup=None):

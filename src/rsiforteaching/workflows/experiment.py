@@ -56,8 +56,16 @@ def open_run(config, resume):
     return root
 
 
+def job_runner(config):
+    if config.get("benchmark", {}).get("runner", "harbor") == "alfworld":
+        from rsiforteaching.integrations.alfworld import run_job
+    else:
+        from rsiforteaching.integrations.harbor import run_job
+    return run_job
+
+
 async def evaluate_student(root, config, split, n, checkpoint):
-    from rsiforteaching.integrations.harbor import run_job
+    run_job = job_runner(config)
     directory = root / "evaluations" / split / f"{split}-round-{n:03}"
     path = directory / "metrics.json"
     if path.exists():
@@ -72,7 +80,7 @@ async def evaluate_student(root, config, split, n, checkpoint):
 
 
 async def run_teaching(root, config, n, service, checkpoint):
-    from rsiforteaching.integrations.harbor import run_job
+    run_job = job_runner(config)
     learning = TeacherLearning(root, config) if config["method"] == "ours" else None
     try:
         if learning:
@@ -127,11 +135,13 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 advance_round(root, config, 0, previous_dev=0)
                 publish_ready = True
             elif stage == "teaching":
-                await run_teaching(root, config, n, service, current)
+                reports = await run_teaching(root, config, n, service, current)
+                if config["benchmark"].get("runner") == "alfworld":
+                    print(f"Teaching finished: {len(reports)} tasks, {sum(r['task_success'] for r in reports)} successful", flush=True)
                 update(root, stage="export")
             elif stage == "export":
                 dataset = export_sft_dataset(root, config, n)
-                if config["interaction"].get("teaching_plan"):
+                if config["interaction"].get("teaching_plan") or config["benchmark"].get("runner") == "alfworld":
                     batch = config["training"]["batch"]
                     updates = dataset["samples"] // batch * config["training"]["epochs"]
                     print(f"SFT: {len(dataset['sources'])} successful tasks, {dataset['samples']} samples, "
