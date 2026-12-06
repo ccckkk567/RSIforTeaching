@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+base=${RSI_SEU_BASE:?Use run-alfworld.sh}
+venv="$base/env/inference"
+export CUDA_HOME="$venv/lib/python3.12/site-packages/nvidia/cu13"
+export PATH="$venv/bin:$CUDA_HOME/bin:$PATH"
+export LIBRARY_PATH="$base/runtimes/inference-link-libs:$CUDA_HOME/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$base/runtimes/cuda-compat-13.3/usr/local/cuda-13.3/compat:$CUDA_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export MAX_JOBS=${MAX_JOBS:-4}
+exec "$venv/bin/python" "$@"

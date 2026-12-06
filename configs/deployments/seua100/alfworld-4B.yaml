@@ -1,0 +1,21 @@
+name: alfworld-seua100-64-32-r1-b8
+output_root: /home/cjk/rsiforteaching-io/alfworld/outputs
+tracking: {mode: disabled}
+benchmark:
+  data_root: /home/cjk/data/alfworld/json_2.1.1
+student:
+  model_path: /home/cjk/rsiforteaching-io/alfworld/models/4B
+  api_url_env: RSI_STUDENT_API_URL
+  api_key_env: RSI_STUDENT_API_KEY
+inference:
+  python: ../../scripts/seua100/inference-python
+  tp: 1
+  bind_host: 127.0.0.1
+  readiness: log-and-http
+  startup_timeout: 1800
+  extra_args: [--attention-backend, triton, --mm-attention-backend, triton_attn]
+training:
+  slime_path: /mnt/data2/cjk/rsiforteaching/runtimes/src/slime
+  python: ../../scripts/seua100/training-python
+  nodes: 1
+  gpus_per_node: 1

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+base=${RSI_SEU_BASE:?Use run-alfworld.sh}
+venv="$base/env/training"
+site="$venv/lib/python3.12/site-packages"
+export CUDA_HOME="$base/env/cuda130-build/lib/python3.12/site-packages/nvidia/cu13"
+export PATH="$venv/bin:$CUDA_HOME/bin:$PATH"
+export LD_LIBRARY_PATH="$base/runtimes/cuda-compat-13.3/usr/local/cuda-13.3/compat:$CUDA_HOME/lib:$site/nvidia/nccl/lib:$site/nvidia/cudnn/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export RAY_ADDRESS=local NVTE_FLASH_ATTN_V2=1 NVTE_FLASH_ATTN_V3=0 NVTE_FLASH_ATTN_V4=0
+exec "$venv/bin/python" "$@"
