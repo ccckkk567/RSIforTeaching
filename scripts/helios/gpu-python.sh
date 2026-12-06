@@ -24,11 +24,11 @@ step_state() {
     name="rsi-${RSI_ATTEMPT##*/}-${path##*/}"
     if [[ -f $path/step ]]; then
         target=$(owned_id "$path") || return 1
-        alternate="${SLURM_JOB_ID:-}+1.${target#*.}"
+        if [[ -n ${SLURM_JOB_ID_HET_GROUP_1:-} ]]; then alternate="${SLURM_JOB_ID:-}+1.${target#*.}"; fi
     fi
     lines=$(squeue --steps --noheader --jobs="$RSI_GPU_COMPONENT" --format='%i %j') || return 1
     while read -r id found; do
-        if [[ $found == "$name" || ( -n $target && ( $id == "$target" || $id == "$alternate" ) ) ]]; then
+        if [[ $found == "$name" || ( -n $target && ( $id == "$target" || ( -n $alternate && $id == "$alternate" ) ) ) ]]; then
             printf 'active\n'; return 0
         fi
     done <<< "$lines"
@@ -130,7 +130,9 @@ trap 'exit 143' TERM
 trap 'exit 130' INT
 trap 'exit 129' HUP
 exec 3<&0
-srun --het-group=1 --nodes=1 --ntasks=1 --exact --cpus-per-task="${RSI_GPU_CORES:?}" \
+step_location=()
+if [[ -n ${SLURM_JOB_ID_HET_GROUP_1:-} ]]; then step_location=(--het-group=1); fi
+srun "${step_location[@]}" --nodes=1 --ntasks=1 --exact --cpus-per-task="${RSI_GPU_CORES:?}" \
     --gres="gpu:$RSI_STAGE_GPUS" --chdir="$PWD" --export="$vars" \
     --job-name="rsi-${RSI_ATTEMPT##*/}-${RSI_STEP_DIR##*/}" \
     "$RSI_REPO/scripts/helios/gpu-entry.sh" "$role" "${argv[@]}" <&3 3<&- &

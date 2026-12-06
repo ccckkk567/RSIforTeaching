@@ -11,7 +11,7 @@ import rsiforteaching.config as rsi
 def main():
     repo = Path(os.environ["RSI_REPO"]).resolve(strict=True)
     if Path(rsi.__file__).resolve() != repo / "src/rsiforteaching/config.py":
-        raise ValueError("Use a CPU venv installed from this Helios checkout")
+        raise ValueError("Use a workflow venv installed from this Helios checkout")
     stage, *arguments = sys.argv[1:]
     parser = argparse.ArgumentParser(allow_abbrev=False)
     if stage == "check":
