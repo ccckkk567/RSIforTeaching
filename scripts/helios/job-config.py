@@ -52,7 +52,8 @@ def main():
         raise ValueError(f"Expected output_root below {outputs} in {allowed}")
     if not root.resolve().is_relative_to(output):
         raise ValueError("Run is outside its configured Helios output root")
-    for value in (root, output, inference["tp"], train["gpus_per_node"], train["slime_path"], config["student"]["model_path"]):
+    for value in (root, output, inference["tp"], train["gpus_per_node"], train["slime_path"], config["student"]["model_path"],
+                  config["benchmark"].get("runner", "harbor")):
         if value is None or "\n" in str(value) or "\r" in str(value):
             raise ValueError("Expected configured paths and GPU counts")
         print(value)

@@ -32,6 +32,8 @@ def load_config(path, method=None, local=None):
         executable = config.get(section, {}).get("python")
         if executable and executable.startswith(("./", "../")):
             config[section]["python"] = str((path.parent / executable).resolve())
+    if config["benchmark"].get("data_root"):
+        config["benchmark"]["data_root"] = str((path.parent / os.path.expandvars(config["benchmark"]["data_root"])).resolve())
     for split, value in config["benchmark"]["splits"].items():
         if value:
             config["benchmark"]["splits"][split] = str((path.parent / os.path.expandvars(value)).resolve())

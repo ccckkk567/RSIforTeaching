@@ -12,7 +12,7 @@ POLICY = "rollout-evidence-v1"
 MIN_REASONING, MIN_OUTPUT, SEARCH_STEPS = 1024, 2048, 6
 NOTE = ("A $ref points to the displayed object in this request. Equality was checked on the full normalized "
         "responses before clipping. A reference shares any excerpt shown at its target. Omitted text is "
-        "unavailable here and cannot establish that something did not happen. Accepted tool calls are proposals "
+        "unavailable here and cannot establish that something did not happen. Accepted actions are proposals "
         "accepted for execution; use linked observations to establish actual execution.")
 _ROLLOUT_MARKER = re.compile(r"\.\.\. \[truncated \d+ characters from the middle\] \.\.\.")
 
@@ -110,7 +110,7 @@ def _clip(view, reasoning, output):
         if event["event"] == "decision":
             field(event.get("accepted"), "reasoning", path + ".accepted", "reasoning", reasoning)
         elif event["event"] == "observation":
-            for key in ("stdout", "stderr"):
+            for key in ("stdout", "stderr", "observation"):
                 field(event.get("result"), key, path + ".result", "output", output)
     for i, row in enumerate(evidence["teaching"]):
         for phase in ("proposal", "continuation", "pre", "post"):

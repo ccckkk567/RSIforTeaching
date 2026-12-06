@@ -13,7 +13,7 @@ class Trajectory:
 
     def observation(self, index, call_id, result):
         append(self.directory / "trajectory.jsonl", {"event": "observation", "step_index": index,
-               "tool_call_id": call_id, "result": result})
+               **({"tool_call_id": call_id} if call_id is not None else {}), "result": result})
 
 
 def steps(directory):

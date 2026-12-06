@@ -37,8 +37,14 @@ def inspect_trial(item):
                 for call in answer.get("tool_calls", []):
                     calls[idx, call["id"]] = call["arguments"]["command"]
         elif e["event"] == "observation":
-            cmd = calls[idx, e["tool_call_id"]]
             obs = e["result"]
+            if "action" in obs:
+                action = obs["action"]
+                summary["cross_step_repeats"] += int(action in seen)
+                seen[action] = idx
+                events[idx]["results"].append({**obs, "observation": clip(obs["observation"], 500)})
+                continue
+            cmd = calls[idx, e["tool_call_id"]]
             summary["tools"] += 1
             summary["nonzero"] += int(obs["return_code"] != 0)
             if cmd in seen and seen[cmd] < idx:
@@ -90,6 +96,12 @@ def inspect_trial(item):
     summary.update(issues=dict(issues), tokens=dict(tokens))
     selected = list(dict.fromkeys(([first] if first is not None else []) + sorted(events)[-2:]))
     detail = {"termination": clip(agent.get("detail") or agent["stop"], 180), "steps": []}
+    if result.get("runner") == "alfworld":
+        detail["initial_observation"] = clip(read(directory / "task.json")["instruction"], 1200)
+        detail["excerpt"] = True
+        summary["actions"] = len([ev for ev in events.values() if ev["results"]])
+        summary.pop("tools")
+        summary.pop("nonzero")
     for idx in selected:
         ev = events[idx]
         results = ev["results"]
@@ -99,7 +111,7 @@ def inspect_trial(item):
 
 
 def diagnostics(before, after, manifest, case_limit, max_chars):
-    order = [Path(p).name for p in Path(manifest).read_text(encoding="utf-8").splitlines()
+    order = [Path(p).parent.as_posix() if Path(p).name == "game.tw-pddl" else Path(p).name for p in Path(manifest).read_text(encoding="utf-8").splitlines()
              if p.strip() and not p.startswith("#")]
     pairs, details, groups = [], {}, defaultdict(list)
     indices = []
@@ -115,7 +127,7 @@ def diagnostics(before, after, manifest, case_limit, max_chars):
         label = labels[a["status"] == "passed", b["status"] == "passed"]
         pairs.append({"task": task, "class": label, "before": a, "after": b})
         groups[label].append(task)
-        if any(s["stop"] == "context_limit" or s["issues"] for s in (a, b)):
+        if any(s["stop"] == "context_limit" or s["stop"] == "output_issue" or s["issues"] for s in (a, b)):
             groups["abnormal termination or generation"].append(task)
         details[task] = {"task": task, "before": x, "after": y}
     output = {"pairs": pairs, "counts": dict(Counter(p["class"] for p in pairs)), "cases": [],

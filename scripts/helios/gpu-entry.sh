@@ -44,7 +44,7 @@ bind_dir() {
     if [[ $real != "$path" ]]; then opts+=(--bind "$real:$real:$mode"); fi
 }
 bind_dir "$RSI_REPO" ro
-bind_dir "$RSI_REPO/benchmark_data" ro
+if [[ ${RSI_RUNNER:-harbor} == harbor ]]; then bind_dir "$RSI_REPO/benchmark_data" ro; fi
 bind_dir "$RSI_OUTPUT_ROOT" rw
 if [[ $RSI_MODEL == "$RSI_DATA/models/hfhub/"* ]]; then bind_dir "$RSI_DATA/models/hfhub" ro
 else bind_dir "$RSI_MODEL" ro; fi

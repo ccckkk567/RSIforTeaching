@@ -1,0 +1,11 @@
+benchmark:
+  name: alfworld
+  runner: alfworld
+  version: "ALFWorld 0.4.2 official text games"
+  data: {protocol: alfworld-native-pilot, counts: {train: 64, dev: 32}}
+  prompt: alfworld.md
+  data_root: "$ALFWORLD_DATA/json_2.1.1"
+  splits:
+    train: ../splits/alfworld-pilot/train.txt
+    dev: ../splits/alfworld-pilot/dev.txt
+    test: null

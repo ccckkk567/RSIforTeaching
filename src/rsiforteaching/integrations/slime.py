@@ -68,5 +68,6 @@ async def train_student(root, config, dataset, n, resume=False):
     result = {"round": n, "source_student_checkpoint": str(source), "dataset_ref": dataset["path"],
               "training_checkpoint_path": str(save), "inference_model_path": str(model),
               "iteration": step, "seconds": time.monotonic() - start, "command": cmd, "config": train}
+    print(f"Finished SFT at iteration {step}", flush=True)
     write(result_path, result)
     return result

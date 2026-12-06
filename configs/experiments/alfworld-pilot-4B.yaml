@@ -1,0 +1,6 @@
+includes:
+  - defaults.yaml
+  - ../models/qwen3.5-4B.yaml
+  - ../benchmarks/alfworld.yaml
+  - ../training/full-sft.yaml
+  - alfworld-pilot.yaml
