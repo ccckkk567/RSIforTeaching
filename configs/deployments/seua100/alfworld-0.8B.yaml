@@ -4,7 +4,7 @@ tracking: {mode: disabled}
 benchmark:
   data_root: /home/cjk/data/alfworld/json_2.1.1
 student:
-  model_path: /home/cjk/rsiforteaching-io/alfworld/models/0.8B
+  model_path: /mnt/data/share/models/Qwen3.5-0.8B-rsi-2fc0636
   api_url_env: RSI_STUDENT_API_URL
   api_key_env: RSI_STUDENT_API_KEY
 inference:

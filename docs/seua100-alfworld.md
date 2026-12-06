@@ -4,7 +4,7 @@ The prepared checkout is /mnt/data2/cjk/rsiforteaching/code. The alfworld-contro
 
 ## Storage
 
-On this host /home/cjk shares the NVMe system filesystem. Both /mnt/data and /mnt/data2 are rotational disks. Keep the 64/32 native games under ~/data/alfworld/json_2.1.1. The original model snapshots have working copies under ~/rsiforteaching-io/alfworld/models. Active trajectories, step-wise SFT input, temporary files, and compilation caches use the same NVMe. Ray has a short per-model temporary path under ~/.rsi-ray. Keep bulk downloads and environments on /mnt/data2. Avoid filling the NVMe system partition.
+On this host /home/cjk shares the NVMe system filesystem. Both /mnt/data and /mnt/data2 are rotational disks. Keep the 64/32 native games under ~/data/alfworld/json_2.1.1. Both deployments read the original Qwen snapshots directly from /mnt/data/share/models. Treat those shared files as read-only. Active trajectories, step-wise SFT input, temporary files, and compilation caches use the NVMe. Ray has a short per-model temporary path under ~/.rsi-ray. Keep bulk downloads and environments on /mnt/data2. Avoid filling the NVMe system partition.
 
 For the two prepared runs, each NVMe run directory has a checkpoints symlink to its counterpart under /mnt/data2/cjk/rsiforteaching/outputs. This places the growing series of Megatron saves and HF exports on the capacity disk. Preserve those links on resume. Inspect free space with df -h "$HOME" /mnt/data2 before starting a run.
 
