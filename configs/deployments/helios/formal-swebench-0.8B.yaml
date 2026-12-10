@@ -1,0 +1,25 @@
+name: formal-swegym-scratch-20261203-03
+output_root: /net/scratch/hscra/plgrid/plgrunqilin/fat01/outputs/helios
+tracking: {mode: online, project: RSIforTeaching, workspace: null}
+benchmark:
+  environment:
+    type: null
+    import_path: rsiforteaching.integrations.local_sif:LocalSIFEnvironment
+    kwargs:
+      sif_root: /net/scratch/hscra/plgrid/plgrunqilin/fat01/containers/tasks
+student:
+  model_path: /net/scratch/hscra/plgrid/plgrunqilin/fat01/models/hfhub/models--Qwen--Qwen3.5-0.8B/snapshots/2fc06364715b967f1860aea9cf38778875588b17
+  api_url_env: RSI_STUDENT_API_URL
+  api_key_env: RSI_STUDENT_API_KEY
+inference:
+  python: /net/home/plgrid/plgrunqilin/fat01/code/RSIforTeaching/scripts/helios/inference-python
+  tp: 1
+  bind_host: 0.0.0.0
+  readiness: log-and-http
+  startup_timeout: 1800
+  extra_args: [--attention-backend, triton, --mm-attention-backend, triton_attn]
+training:
+  slime_path: /net/scratch/hscra/plgrid/plgrunqilin/fat01/runtimes/slime
+  python: /net/home/plgrid/plgrunqilin/fat01/code/RSIforTeaching/scripts/helios/training-python
+  nodes: 1
+  gpus_per_node: 1

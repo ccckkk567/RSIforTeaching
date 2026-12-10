@@ -1,0 +1,176 @@
+"""Exercise the production request path with a deterministic, offline renderer."""
+
+import json
+import sys
+import unittest
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from rsiforteaching.attempts import current_attempt
+from rsiforteaching.integrations import tinker
+from rsiforteaching.state import read, rows, write
+from rsiforteaching.teacher.harness import Teacher
+from rsiforteaching.teacher.reflection import reflect
+
+
+def fixture():
+    accepted = dict(content="run", reasoning="头" * 5000 + "尾", tool_calls=[
+        dict(id="cmd", name="execute", arguments={"command": "echo keep-me"})])
+    def reply(response):
+        return dict(response=deepcopy(response), issue=None, raw={"extra": "keep"})
+    def decision(action, answer):
+        value = dict(decision=action, reason="keep explicit justification", task_response=answer, extra=7)
+        return reply(dict(content=json.dumps(value, ensure_ascii=False), reasoning="思" * 3600))
+    changed = {**accepted, "reasoning": "异" * 4800}
+    observed = dict(event="observation", step_index=0, tool_call_id="cmd", result=dict(
+        stdout="A" * 5000 + "\n... [truncated 123 characters from the middle] ...\n" + "B" * 5000,
+        stderr="warning", returncode=17))
+    return dict(task={"id": "task"}, result={"status": "failed"}, events=[
+        observed, dict(event="decision", step_index=7, accepted=accepted, source="revise")],
+        teaching=[dict(step_index=7, proposal=reply(accepted), pre=decision("student_act", changed),
+                       post=decision("revise", accepted))])
+
+
+class Renderer:
+    def __init__(self):
+        self.prompts = []
+
+    def create_conversation_prefix_with_tools(self, tools, system):
+        return [dict(role="system", content=system)]
+
+    def build_generation_prompt(self, chat):
+        prompt = SimpleNamespace(chat=chat, length=11 + sum(len(m["content"]) for m in chat))
+        self.prompts.append(prompt)
+        return prompt
+
+    def get_stop_sequences(self):
+        return ["STOP"]
+
+    def parse_response(self, tokens):
+        return {"content": '{"experiences":[]}'}, SimpleNamespace(value="stop", is_clean=True)
+
+
+class ReflectionInputTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.addCleanup(current_attempt.reset, current_attempt.set(self.root))
+        self.config = dict(assets=str(Path(__file__).resolve().parents[1] / "harnesses"),
+                           teacher=dict(model="offline", context_length=100000, sampling=dict(max_tokens=100)),
+                           interaction={"pre_prompt": "teaching.md"}, learning=dict(input_chars=None))
+        self.view = dict(skills={"teaching": "keep skill"}, history=[{"id": "exp_1", "text": "keep history"}],
+                         version=3, memory_through=1)
+        self.teacher = Teacher(self.root, self.config, self.view, 1, "source")
+        self.renderer = Renderer()
+        self.sample = AsyncMock(return_value=SimpleNamespace(sequences=[SimpleNamespace(tokens=[1], stop_reason="stop")]))
+        for p in (patch.dict(sys.modules, {
+            "tinker": SimpleNamespace(types=SimpleNamespace(SamplingParams=SimpleNamespace)),
+            "tinker_cookbook.renderers.base": SimpleNamespace(ToolCall=object)}),
+            patch.object(tinker, "backend", return_value=(SimpleNamespace(sample=self.sample), self.renderer))):
+            p.start()
+            self.addCleanup(p.stop)
+
+    async def request(self, evidence, purpose="reflection", kind="rollout"):
+        record = {}
+        data = dict(kind=kind, evidence=evidence)
+        if purpose == "teaching":
+            data["phase"] = "pre"
+        await self.teacher.structured(purpose, data, record)
+        prompt = self.sample.call_args.kwargs["prompt"]
+        return record, json.loads(prompt.chat[-1]["content"])
+
+    async def test_original_and_scope(self):
+        evidence = fixture()
+        before = deepcopy((self.view, evidence))
+        record, body = await self.request(evidence)
+        expected = {"skills": self.view["skills"], "history": self.view["history"],
+                    "kind": "rollout", "evidence": evidence}
+        self.assertEqual(self.renderer.prompts[0].chat[-1]["content"], json.dumps(expected, ensure_ascii=False))
+        self.assertEqual(body, expected)
+        self.assertEqual(record["input_budget"]["mode"], "original")
+        self.assertEqual(len(self.renderer.prompts), 1)
+        self.assertIs(self.sample.call_args.kwargs["prompt"], self.renderer.prompts[0])
+        for purpose, kind in (("reflection", "student_learning"), ("evolution", "rollout"), ("teaching", "rollout")):
+            rec, body = await self.request(evidence, purpose, kind)
+            self.assertNotIn("input_budget", rec)
+            self.assertNotIn("reflection_view_note", body)
+        self.assertEqual(self.sample.await_count, 4)
+        self.assertEqual(before, (self.view, evidence))
+
+    async def test_dedup_only(self):
+        ev = fixture()
+        # Same command alone does not make this rejected proposal equal to accepted.
+        ev["events"].append({**ev["events"][1], "step_index": 8})
+        ev["teaching"].append(dict(step_index=8, proposal={"response": {**ev["events"][1]["accepted"], "content": "other"}},
+                                   pre={"response": {"content": "{invalid"}}))
+        before = deepcopy(ev)
+        await self.request(ev)
+        self.config["teacher"]["context_length"] = self.renderer.prompts[0].length
+        rec, body = await self.request(ev)
+        budget = rec["input_budget"]
+        self.assertEqual((budget["mode"], budget["deduplicated_responses"], budget["lossy"]), ("deduplicated", 2, False))
+        ref = {"$ref": "#/evidence/events/1/accepted"}
+        row, other = body["evidence"]["teaching"]
+        self.assertEqual(row["proposal"]["response"], ref)
+        post = json.loads(row["post"]["response"]["content"])
+        self.assertEqual(post, dict(decision="revise", reason="keep explicit justification", task_response=ref, extra=7))
+        self.assertEqual(row["pre"], ev["teaching"][0]["pre"])
+        self.assertEqual(other, ev["teaching"][1])
+        self.assertEqual(body["evidence"]["events"], before["events"])
+        self.assertEqual(ev, before)
+        self.assertEqual(len(self.renderer.prompts), 3)
+
+    async def test_clipped(self):
+        ev = fixture()
+        before = deepcopy((ev, self.view))
+        for room, needs_output in ((23000, False), (16000, True)):
+            with self.subTest(room=room):
+                self.config["teacher"]["context_length"] = room
+                self.sample.reset_mock()
+                rec, body = await self.request(ev)
+                self.sample.assert_awaited_once()
+                budget = rec["input_budget"]
+                self.assertEqual(budget["mode"], "clipped")
+                sent = self.sample.call_args.kwargs["prompt"]
+                self.assertEqual(sent.length, budget["final_prompt_tokens"])
+                self.assertLessEqual(sent.length + 100, room)
+                self.assertTrue(budget["lossy"])
+                self.assertIn("excerpt", body["reflection_view_note"])
+                obs, dec = body["evidence"]["events"]
+                canon = dec["accepted"]
+                row = body["evidence"]["teaching"][0]
+                self.assertEqual(row["proposal"]["response"], {"$ref": "#/evidence/events/1/accepted"})
+                self.assertEqual(canon["tool_calls"], ev["events"][1]["accepted"]["tool_calls"])
+                self.assertIn("Reflection view omitted", canon["reasoning"])
+                pre = json.loads(row["pre"]["response"]["content"])
+                self.assertEqual(pre["reason"], "keep explicit justification")
+                self.assertIn("Reflection view omitted", pre["task_response"]["reasoning"])
+                self.assertEqual(obs["result"]["returncode"], 17)
+                self.assertIn("truncated 123 characters", obs["result"]["stdout"])
+                self.assertEqual(obs["result"]["stdout"] != ev["events"][0]["result"]["stdout"], needs_output)
+                self.assertEqual((body["skills"], body["history"]), (self.view["skills"], self.view["history"]))
+                self.assertEqual(before, (ev, self.view))
+        self.assertEqual(len(list(rows(self.root / "teacher_calls.jsonl"))), 2)
+
+    async def test_unfit_preserves_failed_attempt(self):
+        ev = fixture()
+        ev["task"]["protected"] = "X" * 12000
+        self.config["teacher"]["context_length"] = 5000
+        artifact = self.root / "reflection.json"
+        write(artifact, {"error": "previous error"})
+        with patch("rsiforteaching.teacher.reflection.teaching_view", return_value=self.view):
+            with self.assertRaisesRegex(ValueError, "remaining_excess"):
+                await reflect(self.root, self.config, "rollout", ev, "source", 1, 3, artifact)
+        rec = read(artifact)
+        self.assertEqual(rec["call"]["issue_kind"], "context_limit")
+        self.assertEqual(rec["call"]["input_budget"]["mode"], "unfit")
+        self.assertEqual(rec["previous_attempts"], [{"error": "previous error"}])
+        self.assertNotIn("experiences", rec)
+        self.assertFalse((self.root / "memory/experiences.jsonl").exists())
+        self.assertEqual(len(self.renderer.prompts), 4)
+        self.assertEqual(len(list(rows(self.root / "teacher_calls.jsonl"))), 1)
+        self.sample.assert_not_awaited()
