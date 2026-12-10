@@ -141,18 +141,13 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 update(root, stage="export")
             elif stage == "export":
                 dataset = export_sft_dataset(root, config, n)
-                if config["interaction"].get("teaching_plan") or config["benchmark"].get("runner") == "alfworld":
-                    batch = config["training"]["batch"]
-                    updates = dataset["samples"] // batch * config["training"]["epochs"]
-                    print(f"SFT: {len(dataset['sources'])} successful tasks, {dataset['samples']} samples, "
-                          f"{updates} expected updates", flush=True)
-                    if not updates:
-                        raise ValueError(f"Insufficient successful demonstration steps for batch {batch}")
-                if dataset["samples"]:
-                    update(root, stage="train")
-                else:
-                    advance_round(root, config, n)
-                    publish_ready = True
+                batch = config["training"]["batch"]
+                updates = dataset["samples"] // batch * config["training"]["epochs"]
+                print(f"SFT: {len(dataset['sources'])} successful tasks, {dataset['samples']} samples, "
+                      f"{updates} expected updates", flush=True)
+                if not updates:
+                    raise ValueError(f"Insufficient successful demonstration steps for batch {batch}")
+                update(root, stage="train")
             elif stage == "train":
                 await service.stop()
                 await train_student(root, config, read(dataset_path), n, resume_training)

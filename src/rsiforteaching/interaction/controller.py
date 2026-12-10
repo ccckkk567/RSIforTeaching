@@ -1,4 +1,4 @@
-from rsiforteaching.data.records import Response, Selection, TeachingPlan
+from rsiforteaching.data.records import Response, Selection
 
 
 def select_reply(source, reply, proposal=None, private=None):
@@ -9,7 +9,7 @@ def select_reply(source, reply, proposal=None, private=None):
                      issue=reply.issue, issue_kind=reply.issue_kind, proposal=proposal, private=private or {})
 
 
-async def choose(method, request, student, teacher=None, *, plan_protocol=False):
+async def choose(method, request, student, teacher=None):
     if method == "base":
         reply = await student.generate(request)
         return select_reply("student", reply, reply)
@@ -25,20 +25,12 @@ async def choose(method, request, student, teacher=None, *, plan_protocol=False)
         try:
             decision = await teacher.decide(phase, request, proposal, private)
             if decision["decision"] == source:
-                if plan_protocol:
-                    plan = TeachingPlan.model_validate(decision["task_response"])
-                    private["plan"] = plan.model_dump()
-                    break
-                return Selection(source=source, accepted=Response.model_validate(decision["task_response"]),
+                response = Response.model_validate(decision["task_response"])
+                return Selection(source=source, accepted=response, reasoning_source="teacher",
+                                 content_prefix_source="teacher", tool_calls_source="teacher" if response.tool_calls else "none",
                                  proposal=proposal, private=private)
             if phase == "post":
                 return select_reply("student", proposal, proposal, private)
         except (ValueError, KeyError, TypeError) as error:
             kind = private.get(phase, {}).get("issue_kind") or "format"
             return Selection(source=source, issue=str(error), issue_kind=kind, proposal=proposal, private=private)
-    # Service errors propagate as infrastructure failures.
-    continuation = await student.continue_response(request, plan)
-    private["continuation"] = continuation.model_dump()
-    selected = select_reply(source, continuation, proposal, private)
-    selected.reasoning_source = selected.content_prefix_source = "teacher"
-    return selected

@@ -1,6 +1,6 @@
 # RSIforTeaching experiment protocol V1.
 # Machine-specific deployment settings belong in --local.
-name: v1
+name: v1-ctx1
 method: ours
 seed: 42
 rounds: 3
@@ -57,6 +57,9 @@ evaluation:
   command_timeout_sec: 120
 
 learning:
+  skills_max_chars: 20000
+  dev_feedback_case_limit: 8
+  dev_feedback_max_chars: 60000
   batch: 16
   reflection_concurrency: 2
   history_chars: 10000

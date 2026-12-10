@@ -61,7 +61,8 @@ async def trial(root, output, config, phase, n, task, game, view):
         try:
             initial = await loop.run_in_executor(pool, _reset, game, limits["max_steps"])
             write(directory / "task.json", dict(task_id=task, instruction=initial, student=checkpoint,
-                  teacher_version=report["teacher_version"], memory_through=view["memory_through"] if view else None,
+                  teacher_version=report["teacher_version"], memory_after=view["memory_after"] if view else None,
+                  memory_through=view["memory_through"] if view else None,
                   memory_ids=[e["id"] for e in view["history"]] if view else []))
             prompts = Path(config["assets"]) / "student/prompts"
             system = "\n".join((prompts / p).read_text(encoding="utf8") for p in ("system.md", config["benchmark"]["prompt"]))
@@ -90,14 +91,17 @@ def batch_view(root, config, n, i, tasks):
     path = root / "batches" / f"round-{n:03}-batch-{i:03}.json"
     if not path.exists():
         view = teaching_view(root, config, config["method"])
-        write(path, dict(batch=i, tasks=tasks, teacher_version=view["version"], memory_through=view["memory_through"]))
+        write(path, dict(batch=i, tasks=tasks, teacher_version=view["version"],
+                         memory_after=view["memory_after"], memory_through=view["memory_through"]))
         return view
     saved = read(path)
     if saved["tasks"] != tasks:
         raise ValueError(f"Task list changed for {path}")
+    after = saved.get("memory_after", 0)
     version, through = saved["teacher_version"], saved["memory_through"]
     return dict(version=version, skills=load_skills(root, version) if version is not None else {},
-                memory_through=through, history=Memory(root).history(through, config["learning"]["history_chars"]))
+                memory_after=after, memory_through=through,
+                history=Memory(root).history(through, config["learning"]["history_chars"], after=after))
 
 
 async def run_job(root, config, phase, round_no, learning=None):

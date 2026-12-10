@@ -52,7 +52,7 @@ CFG=configs/experiments/swebench-0.8B.yaml
 LOCAL=configs/local/hpc.yaml
 rsiforteaching teach --config "$CFG" --local "$LOCAL" --method ours
 # 默认配置的运行目录，覆盖 name/output_root 时需相应调整
-RUN=runs/v1/swebench-verified/qwen3.5-0.8B/ours
+RUN=runs/v1-ctx1/swebench-verified/qwen3.5-0.8B/ours
 rsiforteaching export-sft --run-dir "$RUN" --round 1
 rsiforteaching train --run-dir "$RUN" --round 1
 rsiforteaching run --config "$CFG" --local "$LOCAL" --method ours --resume
@@ -67,3 +67,5 @@ rsiforteaching summarize --run-dir "$RUN"
 核心包在 CPU 环境完成 editable 安装、编译和 CLI 导入。五个合同测试覆盖最终响应提交、Skill 修正、训练目标与后台学习截点。两份 Qwen 模板以同一条含工具历史的样本检查了文本渲染。测试使用小型替身，不产生实验结果。运行测试可用 `python -m unittest discover -s tests -v`。
 
 本地未启动 Harbor 容器、Tinker、SGLang、Ray 或 slime 训练，未测得 benchmark 分数。实际 tokenizer 的 token 级 mask 核对命令见 [实验设置](docs/experiments.md)。随附 Prompt/Skills 是首版可运行 seed，正式研究前仍需打磨。
+
+新运行使用 `-ctx1` 名称。SWE 与原生 ALFWorld 都支持完整 Teacher 示范；Skills 按用途输入，Teaching/Reflection 仅读取预算内未消费经验。见[教学协议](docs/algorithm.md)、[SWE 提交](docs/helios-pilot-v2.md)和[ALFWorld 提交](docs/alfworld-pilot.md)。

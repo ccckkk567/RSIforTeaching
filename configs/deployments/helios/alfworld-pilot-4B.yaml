@@ -1,4 +1,4 @@
-name: alfworld-gh200-pilot-64-32-r1-b8
+name: alfworld-gh200-pilot-64-32-r1-b8-ctx1
 output_root: /net/scratch/hscra/plgrid/plgrunqilin/fat01/outputs/helios
 tracking: {mode: online, project: RSIforTeaching, workspace: null}
 benchmark:

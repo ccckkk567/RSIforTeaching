@@ -7,12 +7,29 @@ from types import ModuleType
 from unittest.mock import AsyncMock, patch
 
 from rsiforteaching.state import read, write
-from rsiforteaching.teacher.memory import Draft
+from rsiforteaching.teacher.memory import Draft, Memory
+from rsiforteaching.teacher.harness import teaching_view
+from rsiforteaching.teacher.skills import snapshot
 from rsiforteaching.workflows.experiment import run_experiment
 from rsiforteaching.workflows.learning import TeacherLearning
 
 
 class LearningTest(unittest.IsolatedAsyncioTestCase):
+    def test_memory_window(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            snapshot(root, 0).mkdir(parents=True)
+            cfg = {"learning": {"history_chars": 1000}}
+            mem = Memory(root)
+            mem.append([Draft(text="old"), Draft(text="new")], {})
+            write(root / "state.json", dict(version=0, consumed_memory=1))
+            view = teaching_view(root, cfg, "ours")
+            self.assertEqual((view["memory_after"], view["memory_through"]), (1, 2))
+            self.assertEqual([e["text"] for e in view["history"]], ["new"])
+            self.assertEqual([e["text"] for e in mem.history(1, 1000)], ["old"])
+            self.assertEqual(mem.history(2, 1000, after=2), [])
+            self.assertEqual(teaching_view(root, cfg, "static_teaching")["history"], [])
+
     async def scenario(self, fail):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -21,9 +38,12 @@ class LearningTest(unittest.IsolatedAsyncioTestCase):
             entered, release = asyncio.Event(), asyncio.Event()
             cuts = []
             async def reflection(root, config, kind, evidence, ident, n, ver, path):
-                write(path, {"source": ident})
-                return ([] if ident == "1" else [Draft(text=ident)]), {"source_type": kind}
-            async def evolution(root, config, memory, state, through, completed, trigger):
+                source = dict(source_type=kind, source_id=ident, round=n, source_teacher_version=ver,
+                              reflection_teacher_version=0)
+                drafts = [] if ident == "1" else [Draft(text=ident)]
+                write(path, {**source, "experiences": [d.model_dump() for d in drafts]})
+                return drafts, source
+            async def evolution(root, config, memory, state, through, completed, trigger, retry_of=None):
                 cuts.append((trigger, through, completed))
                 if trigger == "batch":
                     entered.set()
@@ -62,7 +82,7 @@ class LearningTest(unittest.IsolatedAsyncioTestCase):
         for cancelled, cleanup_fails in [(False, False), (True, False), (False, True)]:
             with self.subTest(cancelled=cancelled, cleanup_fails=cleanup_fails), TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                state = dict(stage="teaching", round=1, student="hf", reflections=1, consumed_reflections=0)
+                state = dict(stage="teaching", round=1, student="hf", version=0, consumed_memory=0, reflections=1, consumed_reflections=0)
                 write(root / "state.json", state)
                 config = {"method": "ours", "learning": {"batch": 2, "reflection_concurrency": 1, "corrections": 1}}
                 entered, drained = asyncio.Event(), asyncio.Event()
@@ -88,7 +108,7 @@ class LearningTest(unittest.IsolatedAsyncioTestCase):
                      patch.object(TeacherLearning, "_reflect_report", AsyncMock(side_effect=pending_reflection)), \
                      patch.object(TeacherLearning, "_once", new_callable=AsyncMock) as evolve:
                     task = asyncio.create_task(run_experiment(root, config, stop_after="teaching"))
-                    await entered.wait()
+                    await asyncio.wait_for(entered.wait(), 3)
                     if cancelled:
                         task.cancel()
                     with self.assertRaises(asyncio.CancelledError if cancelled else RuntimeError) as caught:

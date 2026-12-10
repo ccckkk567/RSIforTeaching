@@ -39,7 +39,7 @@ async def reflect(root, config, kind, evidence, source_id, round_no, source_vers
     view = teaching_view(root, config, "ours")
     source = {"source_type": kind, "source_id": source_id, "round": round_no,
               "source_teacher_version": source_version, "reflection_teacher_version": view["version"]}
-    record = {**source, "memory_through": view["memory_through"], "history_ids": [e["id"] for e in view["history"]]}
+    record = {**source, "memory_after": view["memory_after"], "memory_through": view["memory_through"], "history_ids": [e["id"] for e in view["history"]]}
     if previous:
         record["previous_attempts"] = [*previous.pop("previous_attempts", []), previous]
     call = record["call"] = {}

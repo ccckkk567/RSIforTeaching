@@ -15,7 +15,7 @@ You receive:
 - `kind`: The type of reflection, either `rollout` or `student_learning`.
 - `evidence`: The information available about the current experience.
 - `skills`: Your current skills.
-- `history`: Historical experiences available to you.
+- `history`: Recent experiences that Evolution has not yet consumed.
 
 Your current skills and historical experiences may differ from those available when the original teaching decisions were made.
 

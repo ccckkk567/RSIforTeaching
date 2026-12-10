@@ -1,4 +1,4 @@
-name: formal-swegym-scratch-20261203-03
+name: formal-swegym-scratch-20261203-03-ctx1
 output_root: /net/scratch/hscra/plgrid/plgrunqilin/fat01/outputs/helios
 tracking: {mode: online, project: RSIforTeaching, workspace: null}
 benchmark:

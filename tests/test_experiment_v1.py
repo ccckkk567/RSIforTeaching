@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from rsiforteaching.attempts import current_attempt
 from rsiforteaching.config import load_config
 from rsiforteaching.integrations.slime import train_student
 
@@ -20,6 +21,11 @@ class ExperimentV1Test(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((config["rounds"], config["seed"], config["teaching"]["max_steps"]), (3, 42, 64))
                     self.assertEqual(config["student"]["context_length"], 65536)
                     self.assertEqual(config["student"]["generation"]["max_tokens"], 16384)
+                    self.assertTrue(config["name"].endswith("-ctx1"))
+                    self.assertEqual(config["learning"]["skills_max_chars"], 20000)
+                    self.assertEqual(config["learning"]["dev_feedback_case_limit"], 8)
+                    self.assertEqual(config["learning"]["dev_feedback_max_chars"], 60000)
+                    self.assertEqual(bool(config["benchmark"].get("git_history_cleanup")), domain == "swebench")
                     training = config["training"]
                     self.assertEqual((training["batch"], training["epochs"], training["pool"]), (32, 1, "round"))
                     self.assertEqual(training["sequence_length"], 65536)
@@ -37,6 +43,7 @@ class ExperimentV1Test(unittest.IsolatedAsyncioTestCase):
             root = Path(tmp)
             config["training"].update(slime_path=tmp, python="training-python", nodes=1, gpus_per_node=1)
             dataset = {"student": tmp, "path": str(root / "train.jsonl"), "samples": 100}
+            self.addCleanup(current_attempt.reset, current_attempt.set(root))
             with patch("asyncio.create_subprocess_exec", side_effect=RuntimeError("captured")) as launch:
                 with self.assertRaisesRegex(RuntimeError, "captured"):
                     await train_student(root, config, dataset, 1)

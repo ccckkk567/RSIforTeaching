@@ -1,4 +1,5 @@
 benchmark:
+  git_history_cleanup: true
   name: swebench-verified
   version: "Verified"
   prompt: swebench.md

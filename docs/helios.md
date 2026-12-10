@@ -1,6 +1,6 @@
 # Helios 正式 SWE 实验
 
-批次 `formal-swegym-scratch-20261203-03` 在两份 `configs/deployments/helios/formal-swebench-*.yaml` 中定义。0.8B 和 4B 各自从原始 HF 权重、seed Skills 和第 0 轮 Dev64 开始，使用 `ours` 完成教学、SFT、评估和最终 Test500。首次提交使用 `run`，后续使用同一配置和 `--resume`。旧 GROUP 实验作为历史数据保留。
+批次 `formal-swegym-scratch-20261203-03-ctx1` 在两份 `configs/deployments/helios/formal-swebench-*.yaml` 中定义。0.8B 和 4B 各自从原始 HF 权重、seed Skills 和第 0 轮 Dev64 开始，使用 `ours` 完成教学、SFT、评估和最终 Test500。首次提交使用 `run`，后续使用同一配置和 `--resume`。旧 GROUP 实验作为历史数据保留。
 
 ## 数据和运行环境
 

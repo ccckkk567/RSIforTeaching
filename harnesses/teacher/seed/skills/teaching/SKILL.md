@@ -1,4 +1,5 @@
 ---
+stage: teaching
 name: teaching
 description: Understanding the student, choosing effective teaching actions, and producing demonstrations that support independent learning.
 ---
@@ -31,7 +32,7 @@ When reviewing a proposal, recognize sound reasoning and useful actions even whe
 
 When demonstrating or revising a response, build on the student's current context and the progress already made.
 
-For plan-based teaching, supply a concise diagnosis or verification goal in the current assistant's voice. Let the student construct the action. Keep commands, scripts, patches and handoffs out of the plan. Reassess using actual tool results.
+Provide the complete next response in the solver’s voice, including reasoning and any action warranted by the current observations. Keep private teaching judgments in the outer reason field.
 
 Consider whether the organization, complexity, and granularity of a demonstration are appropriate for the student's current capabilities and the demands of the task.
 

@@ -1,5 +1,5 @@
 # Substitute the absolute DATA and HELIOS_REPO paths for this checkout.
-name: v1-helios
+name: v1-helios-ctx1
 output_root: /ABS/DATA/outputs/helios
 tracking: {mode: online, project: RSIforTeaching, workspace: null}
 benchmark:

@@ -53,12 +53,12 @@ bash scripts/helios/submit-alfworld-pilot.sh
 
 登录节点只执行 Bash 提交。每模型各有四段 5 小时作业，默认每段 1 GPU、24 个 allocation CPU，模型 step 申请 16 CPU。112G 是主机内存预算。现有 Ray 预算公式对应约 84 GiB memory、7 GiB object store。这些数值是初始配置，尚无实测占用或加速数据。
 
-沿用原 credentials 文件和 GPU 运行时。新的实验名 `alfworld-gh200-pilot-64-32-r1-b8` 将输出与旧 ALF 实验分开，从 Dev0 开始。流程依次执行独立 Dev0、64 题教学、成功轨迹导出、一轮全参数 SFT、独立 Dev1 和 Teacher 学习反馈。每 8 题等 Reflection/Evolution 完成后开始下一批。每个模型单独保存 Memory、Skills、数据和 checkpoint。
+沿用原 credentials 文件和 GPU 运行时。新的实验名 `alfworld-gh200-pilot-64-32-r1-b8-ctx1` 将输出与旧 ALF 实验分开，从 Dev0 开始。流程依次执行独立 Dev0、64 题教学、成功轨迹导出、一轮全参数 SFT、独立 Dev1 和 Teacher 学习反馈。每 8 题等 Reflection/Evolution 完成后开始下一批。每个模型单独保存 Memory、Skills、数据和 checkpoint。
 
 ## 4. 查看进展与续跑
 
 ~~~bash
-tag=alfworld-gh200-pilot-64-32-r1-b8
+tag=alfworld-gh200-pilot-64-32-r1-b8-ctx1
 jobs="$RSI_DATA/logs/helios/$tag/jobs.tsv"
 cat "$jobs"
 sacct -X -j "$(cut -f3 "$jobs" | paste -sd,)" --format=JobID,State,Elapsed,Timelimit,ExitCode

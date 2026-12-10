@@ -7,18 +7,19 @@ from rsiforteaching.state import append, read
 from rsiforteaching.teacher.inputs import teacher_reply_view
 from rsiforteaching.teacher.memory import Memory
 from rsiforteaching.teacher.reflection_input import fit_rollout_prompt
-from rsiforteaching.teacher.skills import load_skills
+from rsiforteaching.teacher.skills import load_skills, skills_for_stage
 
 
 def teaching_view(root, config, method):
     if method == "expert_sft":
-        return {"version": None, "skills": {}, "history": [], "memory_through": 0}
+        return {"version": None, "skills": {}, "history": [], "memory_after": 0, "memory_through": 0}
     state = read(root / "state.json")
     version = state["version"] if method == "ours" else 0
     memory = Memory(root)
+    after = state["consumed_memory"] if method == "ours" else 0
     through = memory.position if method == "ours" else 0
-    return {"version": version, "skills": load_skills(root, version), "memory_through": through,
-            "history": memory.history(through, config["learning"]["history_chars"])}
+    return {"version": version, "skills": load_skills(root, version), "memory_after": after, "memory_through": through,
+            "history": memory.history(through, config["learning"]["history_chars"], after=after)}
 
 
 class Teacher:
@@ -48,7 +49,7 @@ class Teacher:
     async def structured(self, purpose, data, record):
         protocol = self.config["interaction"][data["phase"] + "_prompt"] if purpose == "teaching" else purpose + ".md"
         system = "\n".join((self.prompts / name).read_text(encoding="utf-8") for name in ("base.md", protocol))
-        body = {"skills": self.view["skills"], "history": self.view["history"], **data}
+        body = {"skills": skills_for_stage(self.view["skills"], purpose), "history": self.view["history"], **data}
         payload = json.dumps(body, ensure_ascii=False)
         limit = self.config["learning"].get("input_chars")
         if limit is not None and len(system) + len(payload) > limit:

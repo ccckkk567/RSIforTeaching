@@ -58,23 +58,7 @@ class Student:
     async def generate(self, request):
         return await self._complete(request.wire())
 
-    async def continue_response(self, request, plan):
-        from rsiforteaching.student.harness import tokenizer
-        tok = tokenizer(self.checkpoint)
-        messages = [*request.messages, {"role": "assistant", "reasoning_content": plan.reasoning,
-                                        "content": plan.content}]
-        rendered = tok.apply_chat_template(messages, tools=request.tools, tokenize=False,
-                                           add_generation_prompt=False, enable_thinking=True)
-        end = "<|im_end|>\n"
-        if not rendered.endswith("\n</think>\n\n" + plan.content + end):
-            raise RuntimeError("Active Qwen template did not render the expected open assistant boundary")
-        ids = tok.encode(rendered[:-len(end)], add_special_tokens=False)
-        if len(ids) + request.generation["max_tokens"] > self.context_length:
-            return Reply(issue="Teacher prefix exceeds Student context budget", issue_kind="context_limit")
-        payload = {**request.wire(), "input_ids": ids, "separate_reasoning": False}
-        return await self._complete(payload, plan)
-
-    async def _complete(self, payload, plan=None):
+    async def _complete(self, payload):
         start = time.monotonic()
         try:
             async with httpx.AsyncClient(timeout=self.timeout, headers=self.headers, trust_env=self.trust_env) as http:
@@ -92,9 +76,6 @@ class Student:
         try:
             if finish not in ("stop", "tool_calls"):
                 raise ValueError(f"Incomplete generation: {finish}")
-            if plan is not None:
-                message = {**message, "content": plan.content + (message.get("content") or ""),
-                           "reasoning_content": plan.reasoning}
             response = parse_message(message)
             if finish == "tool_calls" and not response.tool_calls:
                 raise ValueError("Missing tool calls")

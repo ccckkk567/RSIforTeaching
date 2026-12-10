@@ -1,11 +1,11 @@
-name: alfworld-pilot-64-32-r1-b8
+name: alfworld-pilot-64-32-r1-b8-ctx1
 assets: ../../harnesses/alfworld
 rounds: 1
 seed: 42
 method: ours
 student: {preserve_history_cot: false}
-interaction: {teaching_plan: false, pre_prompt: teaching.md, post_prompt: teaching.md, format_corrections: 0}
+interaction: {pre_prompt: teaching.md, post_prompt: teaching.md, format_corrections: 0}
 teaching: {max_steps: 50, concurrency: 4}
 evaluation: {max_steps: 50, concurrency: 4, run_test: false}
-learning: {batch: 8, reflection_concurrency: 2, skills_max_chars: 20000, dev_feedback_case_limit: 8, dev_feedback_max_chars: 60000}
+learning: {batch: 8, reflection_concurrency: 2}
 training: {pool: round, epochs: 1, batch: 32, lr: 0.00001}

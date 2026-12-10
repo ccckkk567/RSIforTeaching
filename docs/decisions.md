@@ -5,3 +5,5 @@
 任务工具只接受 command。每次调用启动新的 shell，切换目录和设置环境变量在同一条命令内完成，宿主按当前阶段配置执行时限。SGLang 服务由工作流启动并读取其原生日志；训练和推理按阶段复用资源。内置评估针对这两个任务集的二值 verifier；有效值、成功值和奖励键由对应 benchmark 配置声明。其余奖励记录为未知。
 
 Memory 历史按最近记录和字符预算选取；模型输入预算过小会产生明确错误。可演化文件限定为 UTF-8 的 .md 与 .txt。重叠的重复匹配也会导致 edit 失败。协议 Prompt 固定，编辑能力只作用于版本内的文本 Skills。
+
+ctx1 的阶段可见性由 Skill 头部 stage 决定，与目录结构无关。Teaching 和 Reflection 共用既有 consumed_memory 游标，Evolution 的历史上界和新经验区间维持原义。

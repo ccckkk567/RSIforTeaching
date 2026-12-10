@@ -46,6 +46,7 @@ class RSIHarborAgent(BaseAgent):
         write(directory / "task.json", {"instruction": instruction, "student": state["student"],
               "teacher_version": view["version"] if view else None,
               "memory_ids": [x["id"] for x in view["history"]] if view else [],
+              "memory_after": view["memory_after"] if view else None,
               "memory_through": view["memory_through"] if view else None})
         assets = Path(config["assets"]) / "student/prompts"
         system = "\n".join((assets / name).read_text(encoding="utf-8")
@@ -53,7 +54,7 @@ class RSIHarborAgent(BaseAgent):
         history = [{"role": "system", "content": system}, {"role": "user", "content": instruction}]
         student = Student(config["student"], state["student"])
         async def choose_step(request):
-            selected = await choose(mode, request, student, teacher, plan_protocol=config["interaction"].get("teaching_plan", False))
+            selected = await choose(mode, request, student, teacher)
             calls = [selected.proposal.model_dump()] if selected.proposal else []
             calls.extend(value for value in selected.private.values() if isinstance(value, dict) and "usage" in value)
             for call in calls:

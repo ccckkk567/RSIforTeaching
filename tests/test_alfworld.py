@@ -64,6 +64,26 @@ class NativePilotTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(second["messages"][-1]["content"], "inventory")
             self.assertEqual(second["messages"][-1]["step_loss_mask"], 1)
 
+    def test_saved_batch_memory_window(self):
+        cfg = config()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            alfworld.Memory(root).path.parent.mkdir()
+            for i in range(1, 5):
+                append(alfworld.Memory(root).path, {"seq": i, "id": str(i)})
+            write(root / "state.json", {"version": 0, "consumed_memory": 2})
+            with patch.object(alfworld, "load_skills", return_value={}), patch(
+                    "rsiforteaching.teacher.harness.load_skills", return_value={}):
+                original = alfworld.batch_view(root, cfg, 1, 1, ["game"])
+                write(root / "state.json", {"version": 1, "consumed_memory": 4})
+                self.assertEqual(alfworld.batch_view(root, cfg, 1, 1, ["game"]), original)
+                self.assertEqual([e["seq"] for e in original["history"]], [3, 4])
+                path = root / "batches/round-001-batch-001.json"
+                old = read(path)
+                del old["memory_after"]
+                write(path, old)
+                self.assertEqual(len(alfworld.batch_view(root, cfg, 1, 1, ["game"])["history"]), 4)
+
     async def test_batches_and_resume(self):
         cfg = config("4B")
         with tempfile.TemporaryDirectory() as tmp:
@@ -92,7 +112,7 @@ class NativePilotTest(unittest.IsolatedAsyncioTestCase):
                 return r
 
             def snapshot(*args):
-                return dict(version=version, memory_through=0, history=[], skills={})
+                return dict(version=version, memory_after=0, memory_through=0, history=[], skills={})
             with patch.object(alfworld, "trial", fake), patch.object(alfworld, "teaching_view", snapshot), patch.object(
                     alfworld, "load_skills", return_value={}):
                 for _ in range(2):

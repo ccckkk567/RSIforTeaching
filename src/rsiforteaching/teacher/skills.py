@@ -2,6 +2,7 @@ import shutil
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from tempfile import TemporaryDirectory
 
+import yaml
 from pydantic import Field
 
 from rsiforteaching.data.records import Record
@@ -37,6 +38,27 @@ def load_skills(root, version):
         raise FileNotFoundError(directory)
     return {p.relative_to(directory).as_posix(): p.read_text(encoding="utf-8")
             for p in sorted(directory.rglob("*")) if p.is_file()}
+
+
+STAGES = ("teaching", "reflection", "evolution")
+
+
+def skill_stage(text):
+    lines = text.splitlines()
+    if not lines or lines[0] != "---" or "---" not in lines[1:]:
+        return None
+    try:
+        metadata = yaml.safe_load("\n".join(lines[1:lines.index("---", 1)]))
+    except yaml.YAMLError:
+        return None
+    return metadata.get("stage") if isinstance(metadata, dict) else None
+
+
+def skills_for_stage(skills, purpose):
+    if purpose == "evolution":
+        return skills
+    visible = STAGES[:STAGES.index(purpose) + 1]
+    return {path: text for path, text in skills.items() if skill_stage(text) in (None, *visible)}
 
 
 def edited_text(original, op):
@@ -81,6 +103,9 @@ def apply_update(root, version, change, max_chars=None):
             file.write_text(edited_text(original, op), encoding="utf-8")
         for name in change.deletes:
             target(name, "delete").unlink()
+        for path, operation in owners.items():
+            if operation != "delete" and skill_stage(path.read_text(encoding="utf-8")) not in STAGES:
+                raise ValueError(f"{path.relative_to(skills)}: add a YAML header with stage teaching, reflection or evolution")
         if max_chars is not None:
             size = sum(len(p.read_text(encoding="utf-8")) for p in skills.rglob("*") if p.is_file())
             if size > max_chars:

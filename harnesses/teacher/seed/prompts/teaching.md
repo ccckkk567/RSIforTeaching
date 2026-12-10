@@ -15,7 +15,7 @@ You receive:
 - `proposal`: The student's actual proposed response in the post-generation phase. No current proposal exists in the pre-generation phase.
 - `previous_decisions`: Your previous teaching decisions and their rationales within the current trajectory.
 - `skills`: Your current skills.
-- `history`: Historical experiences available to you.
+- `history`: Recent experiences that Evolution has not yet consumed.
 
 Use this information to understand the current task and teaching situation.
 
@@ -111,3 +111,5 @@ Example of a complete replacement response:
 ```
 
 These examples illustrate the output format, not preferred teaching decisions or task actions.
+
+Use visible task evidence and observations. Do not seek future fixes or hidden grading materials.

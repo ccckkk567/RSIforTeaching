@@ -55,9 +55,9 @@ class Memory:
     def interval(self, after, through):
         return [r for r in rows(self.path) if after < r["seq"] <= through]
 
-    def history(self, through, budget):
+    def history(self, through, budget, *, after=0):
         selected = []
-        for item in reversed(self.interval(0, through)):
+        for item in reversed(self.interval(after, through)):
             size = len(json.dumps(item, ensure_ascii=False))
             if size > budget:
                 continue

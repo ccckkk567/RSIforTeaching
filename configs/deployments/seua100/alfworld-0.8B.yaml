@@ -1,4 +1,4 @@
-name: alfworld-seua100-64-32-r1-b8
+name: alfworld-seua100-64-32-r1-b8-ctx1
 output_root: /home/cjk/rsiforteaching-io/alfworld/outputs
 tracking: {mode: disabled}
 benchmark:

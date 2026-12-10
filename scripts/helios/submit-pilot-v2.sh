@@ -11,35 +11,27 @@ export RSI_GPU_COUNT=1 RSI_GPU_CORES=8 RSI_GPU_MEM=128G RSI_CPU_CORES=16 RSI_CPU
 export RSI_WALLTIME=05:00:00
 tag=pilot-v2-swegym-64-32-r1
 variant=
-first_args=()
 case ${1:-} in
-    --batch8) variant=-b8; tag+=-b8; first_args=(--resume) ;;
+    --batch8) variant=-b8; tag+=-b8 ;;
     "") ;;
     *) echo "Usage: $0 [--batch8]" >&2; exit 2 ;;
 esac
+tag+=-ctx1
 root=$RSI_DATA/outputs/helios/$tag
 ledger=$RSI_DATA/logs/helios/$tag
 for model in 0.8B 4B; do
-    [[ -n $variant || ! -e $root/swebench-verified/qwen3.5-$model/ours ]] || {
+    [[ ! -e $root/swebench-verified/qwen3.5-$model/ours ]] || {
         echo "Pilot output already exists for $model. Refusing a fresh submission." >&2; exit 1; }
 done
 [[ -r $RSI_ARM_ENV && -r $RSI_CREDENTIALS_FILE ]]
 mkdir -p -- "$(dirname -- "$ledger")"
-if [[ -n $variant ]]; then
-    [[ ! -e $ledger ]] || { echo "Submission already recorded at $ledger" >&2; exit 1; }
-    source scripts/helios/cpu-modules.sh
-    export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
-    "${RSI_CPU_VENV:-$RSI_DATA/env/rsiforteaching-x86}/bin/python" scripts/helios/prepare-batch8.py
-fi
 mkdir -- "$ledger" || { echo "Submission already recorded at $ledger" >&2; exit 1; }
 for model in 0.8B 4B; do
     previous=
     for part in 1 2 3 4; do
-        args=()
-        if [[ $part == 1 ]]; then args=("${first_args[@]}"); fi
         output=$(RSI_PREDECESSOR="$previous" bash scripts/helios/submit.sh run \
             --config "configs/experiments/swebench-pilot-v2$variant-$model.yaml" \
-            --local "configs/deployments/helios/pilot-v2-swebench-$model.yaml" --method ours "${args[@]}")
+            --local "configs/deployments/helios/pilot-v2-swebench-$model.yaml" --method ours)
         printf '%s\n' "$output"
         id=$(awk '$1=="Job" && NF==2 {print $2}' <<< "$output")
         [[ $id =~ ^[1-9][0-9]*$ ]]

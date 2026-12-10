@@ -36,6 +36,8 @@ The current skill collection is inherited from the previous version. Files that 
 
 When a skills_budget is supplied, it covers all active files combined. Merge overlapping advice, refine when it applies and remove obsolete details. Prefer editing existing rules. An empty update is useful when no transferable lesson was learned. Splitting files does not increase the budget.
 
+Start each created or modified file with YAML front matter delimited by --- lines. Its stage must be teaching, reflection or evolution. Teaching sees teaching files. Reflection sees teaching and reflection files. Evolution sees all files. Untagged inherited files remain visible everywhere. You may retag, split, merge, rename through write/delete, or reorganize files freely.
+
 Only skill files are editable through this protocol. The fixed prompts and operating interfaces remain unchanged.
 
 # Skill Update Protocol
@@ -90,7 +92,7 @@ The following illustrates the output structure:
   "writes": [
     {
       "path": "example/SKILL.md",
-      "content": "Complete skill content."
+      "content": "---\nstage: teaching\n---\nComplete skill content."
     }
   ],
   "edits": [

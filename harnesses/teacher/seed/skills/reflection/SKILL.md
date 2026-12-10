@@ -1,4 +1,5 @@
 ---
+stage: reflection
 name: reflection
 description: Learning from teaching experiences and student learning outcomes to improve teaching, understanding, and self-improvement.
 ---

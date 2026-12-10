@@ -14,3 +14,5 @@
 恢复在阶段边界进行。已完成的 Trial 结果按任务绝对路径复用；失败的反思可在显式恢复时重新执行。演化失败停止自动续发，旧版本和消费位置保留。阶段中断后检查 run 内对应结果和错误。跨文件写入中途的进程崩溃没有事务重放保证。学习反馈使用已有反思记录，避免在只需重试演化时重复追加经验。
 
 部署时模型和输出目录须能被训练节点共同访问。readiness 使用 SGLang 自身成功日志；端口冲突或启动失败不会发布新 active Student。训练按实际 tracker 和 safetensors 引用模型。
+
+批次、task.json 和 Reflection 保存 memory_after / memory_through，记录视图边界。Skills 过滤发生在 Teacher.structured 组装请求时；磁盘快照保留原文。

@@ -1,4 +1,4 @@
-name: v1-endless
+name: v1-endless-ctx1
 includes:
   - defaults.yaml
   - ../models/qwen3.5-0.8B.yaml

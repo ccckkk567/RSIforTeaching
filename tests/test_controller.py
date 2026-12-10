@@ -15,7 +15,7 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
     async def test_only_committed_actions_execute(self):
         def action(i):
             return ToolCall(id=str(i), name="execute", arguments={"command": f"echo {i}"})
-        replacement = Response(tool_calls=[action(1), action(2)])
+        replacement = Response(reasoning="Use the observed state", tool_calls=[action(1), action(2)])
         student = AsyncMock()
         student.generate.side_effect = [Reply(response=Response(content="premature final")),
                                         Reply(response=Response(tool_calls=[action(3)]))]
@@ -40,4 +40,8 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([m["tool_call_id"] for m in history if m["role"] == "tool"], ["1", "2", "4"])
             self.assertNotIn("premature final", str(history))
             self.assertNotIn("echo 3", str(history))
+            decisions = [e for e in rows(root / "trajectory.jsonl") if e["event"] == "decision"]
+            self.assertEqual(decisions[0]["accepted"]["reasoning"], replacement.reasoning)
+            self.assertEqual([e["tool_calls_source"] for e in decisions], ["teacher", "teacher", "none"])
+            self.assertTrue(all(e["reasoning_source"] == e["content_prefix_source"] == "teacher" for e in decisions))
             self.assertIn("premature final", str(list(rows(root / "teaching_log.jsonl"))))

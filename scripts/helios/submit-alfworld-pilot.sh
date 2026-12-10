@@ -9,7 +9,7 @@ export RSI_CREDENTIALS_FILE=${RSI_CREDENTIALS_FILE:-$RSI_ROOT/credentials.env}
 export RSI_ARM_ENV=${RSI_ARM_ENV:-$RSI_DATA/containers/slime-arm.img}
 export RSI_GPU_COUNT=1 RSI_WALLTIME=05:00:00
 export ALFWORLD_DATA="$RSI_DATA/benchmark_data/alfworld"
-tag=alfworld-gh200-pilot-64-32-r1-b8
+tag=alfworld-gh200-pilot-64-32-r1-b8-ctx1
 root=$RSI_DATA/outputs/helios/$tag
 ledger=$RSI_DATA/logs/helios/$tag
 for model in 0.8B 4B; do
