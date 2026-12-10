@@ -105,7 +105,7 @@ def apply_update(root, version, change, max_chars=None):
             target(name, "delete").unlink()
         for path, operation in owners.items():
             if operation != "delete" and skill_stage(path.read_text(encoding="utf-8")) not in STAGES:
-                raise ValueError(f"{path.relative_to(skills)}: add a YAML header with stage teaching, reflection or evolution")
+                raise ValueError(f"{path.relative_to(skills.resolve()).as_posix()}: add a YAML header with stage teaching, reflection or evolution")
         if max_chars is not None:
             size = sum(len(p.read_text(encoding="utf-8")) for p in skills.rglob("*") if p.is_file())
             if size > max_chars:

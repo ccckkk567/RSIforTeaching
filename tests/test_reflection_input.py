@@ -63,7 +63,7 @@ class ReflectionInputTest(unittest.IsolatedAsyncioTestCase):
                            teacher=dict(model="offline", context_length=100000, sampling=dict(max_tokens=100)),
                            interaction={"pre_prompt": "teaching.md"}, learning=dict(input_chars=None))
         self.view = dict(skills={"teaching": "keep skill"}, history=[{"id": "exp_1", "text": "keep history"}],
-                         version=3, memory_through=1)
+                         version=3, memory_after=0, memory_through=1)
         self.teacher = Teacher(self.root, self.config, self.view, 1, "source")
         self.renderer = Renderer()
         self.sample = AsyncMock(return_value=SimpleNamespace(sequences=[SimpleNamespace(tokens=[1], stop_reason="stop")]))
