@@ -30,12 +30,17 @@ class Response(Record):
 
     @model_validator(mode="after")
     def normalize(self):
-        prefix, separator, rest = self.content.partition("</think>")
-        if separator and (prefix.lstrip().startswith("<think>") or not self.reasoning):
-            self.reasoning = self.reasoning or prefix.strip().removeprefix("<think>").strip()
+        text = self.content.lstrip()
+        if text.startswith("<think>"):
+            prefix, separator, rest = text.removeprefix("<think>").partition("</think>")
+            if not separator:
+                raise ValueError("Unterminated reasoning")
+            if "<think>" in prefix or rest.lstrip().startswith("<think>"):
+                raise ValueError("Duplicate reasoning block")
+            if self.reasoning.strip() and self.reasoning.strip() != prefix.strip():
+                raise ValueError("Conflicting reasoning field and leading block")
+            self.reasoning = prefix.strip()
             self.content = rest.lstrip()
-        if self.content.lstrip().startswith("<think>"):
-            raise ValueError("Unterminated reasoning")
         if not self.tool_calls and not self.content.strip():
             raise ValueError("Empty assistant response")
         if len({c.id for c in self.tool_calls}) != len(self.tool_calls):
@@ -62,7 +67,7 @@ class Request(Record):
         return {"messages": payload["messages"], "tools": payload["tools"], **payload["generation"]}
 
 
-IssueKind = Literal["format", "generation_limit", "context_limit"]
+IssueKind = Literal["format", "generation_limit", "context_limit", "refusal"]
 
 
 class Reply(Record):

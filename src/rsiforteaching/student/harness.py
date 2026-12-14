@@ -15,9 +15,14 @@ def tokenizer(checkpoint):
     return AutoTokenizer.from_pretrained(checkpoint)
 
 
-def token_length(messages, tools, checkpoint, generation_prompt):
+def require_training_thinking(settings):
+    if settings.get("enable_thinking", True) is not True:
+        raise ValueError("Teaching and SFT require student.enable_thinking=true. Use evaluate or base for diagnostics.")
+
+
+def token_length(messages, tools, checkpoint, generation_prompt, enable_thinking=True):
     ids = tokenizer(checkpoint).apply_chat_template(messages, tools=tools, tokenize=True,
-           add_generation_prompt=generation_prompt, enable_thinking=True, return_dict=False)
+           add_generation_prompt=generation_prompt, enable_thinking=enable_thinking, return_dict=False)
     return len(ids)
 
 
@@ -27,7 +32,7 @@ def build_request(history, student, tools=None):
         if message["role"] == "assistant" and not student["preserve_history_cot"]:
             message["reasoning_content"] = ""
     generation = {**student["generation"], "model": student["served_name"],
-                  "chat_template_kwargs": {"enable_thinking": True}}
+                  "chat_template_kwargs": {"enable_thinking": student.get("enable_thinking", True)}}
     return Request(messages=messages, tools=TOOLS if tools is None else tools, generation=generation)
 
 

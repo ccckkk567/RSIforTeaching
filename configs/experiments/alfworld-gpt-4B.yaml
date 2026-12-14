@@ -1,0 +1,11 @@
+includes:
+  - defaults.yaml
+  - ../models/qwen3.5-4B.yaml
+  - ../benchmarks/alfworld.yaml
+  - ../training/full-sft.yaml
+  - alfworld-pilot.yaml
+  - ../teachers/azure-gpt.yaml
+
+name: alfworld-gpt-explicit-reasoning-v1
+student:
+  enable_thinking: true

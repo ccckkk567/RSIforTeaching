@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from rsiforteaching.attempts import current_attempt
-from rsiforteaching.config import required
+from rsiforteaching.config import required, student_environment
 from rsiforteaching.integrations.inference import student_connection
 
 
@@ -42,6 +42,7 @@ class StudentService:
             args.extend(["--api-key", key])
         async with asyncio.timeout_at(deadline):
             self.proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE,
+                        env=student_environment(self.config),
                         stderr=asyncio.subprocess.STDOUT, start_new_session=True, limit=1024 * 1024)
         ready = asyncio.get_running_loop().create_future()
         log_path = current_attempt.get() / "inference.log"

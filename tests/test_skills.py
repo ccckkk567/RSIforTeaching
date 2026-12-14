@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 from rsiforteaching.data.records import Reply, Response
+from rsiforteaching.integrations.azure_openai import parse_reply
 from rsiforteaching.teacher.harness import Teacher
 
 from rsiforteaching.teacher.evolution import evolve
@@ -13,6 +14,19 @@ from rsiforteaching.teacher.skills import SkillBudgetExceeded, Update, apply_upd
 
 
 class SkillTest(unittest.IsolatedAsyncioTestCase):
+    async def test_refusal_is_not_a_skill_correction(self):
+        reply = parse_reply({"status": "completed", "output": [{"type": "message",
+                            "content": [{"type": "refusal", "refusal": "declined"}]}]}, 0)
+        cfg = {"assets": "harnesses", "interaction": {}, "teacher": {"sampling": {"max_tokens": 100}},
+               "learning": {"history_chars": 1000, "corrections": 1}}
+        state = dict(version=0, consumed_memory=0, consumed_reflections=0, round=1)
+        with TemporaryDirectory() as tmp, patch.object(Teacher, "call", return_value=reply) as call:
+            root = Path(tmp)
+            snapshot(root, 0).mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "declined"):
+                await evolve(root, cfg, Memory(root), state, 0, 1, "batch")
+            call.assert_awaited_once()
+
     async def test_stages_in_requests_and_update_budget(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

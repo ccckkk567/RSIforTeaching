@@ -9,8 +9,10 @@ from rsiforteaching.data.dataset import export_sft_dataset
 from rsiforteaching.evaluation.metrics import evaluation, read_evaluation, require_valid_report, summarize
 from rsiforteaching.integrations.service import StudentService
 from rsiforteaching.integrations.slime import train_student
+from rsiforteaching.integrations.teacher_provider import teacher_session
 from rsiforteaching.integrations.swanlab import reporting
 from rsiforteaching.state import read, update, write
+from rsiforteaching.student.harness import require_training_thinking
 from rsiforteaching.teacher.skills import snapshot
 from rsiforteaching.workflows.learning import TeacherLearning
 
@@ -42,6 +44,8 @@ def scientific_config(config):
 
 
 def open_run(config, resume):
+    if config["method"] != "base":
+        require_training_thinking(config["student"])
     root = run_dir(config)
     if (root / "state.json").exists():
         if not resume:
@@ -107,6 +111,7 @@ def advance_round(root, config, n, **fields):
         update(root, stage="test" if config.get("evaluation", {}).get("run_test", True) else "done", **fields)
 
 
+@teacher_session()
 async def run_experiment(root, config, stop_after=None, resume_training=False):
     with attempt(root, config):
         for path in root.glob("evaluations/*/*/metrics.json"):

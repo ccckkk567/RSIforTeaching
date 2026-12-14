@@ -11,7 +11,9 @@ async def run_rollout(history, student, checkpoint, limits, step, choose, record
         async with budget:
             for i in range(limits["max_steps"]):
                 request = build_request(history, student, tools=[])
-                if length(request.messages, [], checkpoint, True) + request.generation["max_tokens"] > student["context_length"]:
+                thinking = request.generation["chat_template_kwargs"]["enable_thinking"]
+                size = length(request.messages, request.tools, checkpoint, True, thinking)
+                if size + request.generation["max_tokens"] > student["context_length"]:
                     stop = "context_limit"
                     break
                 selection = await choose(request)

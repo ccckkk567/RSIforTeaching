@@ -6,7 +6,7 @@ import json
 from rsiforteaching.data.records import Response
 from rsiforteaching.data.trajectory import steps
 from rsiforteaching.state import read, rows, write
-from rsiforteaching.student.harness import token_length
+from rsiforteaching.student.harness import require_training_thinking, token_length
 
 
 def examples(report):
@@ -15,6 +15,7 @@ def examples(report):
         if not step["accepted"] or step["issue"]:
             continue
         request = step["request"]
+        require_training_thinking(request.get("generation", {}).get("chat_template_kwargs", {}))
         messages = request["messages"]
         for message in messages:
             if message["role"] == "assistant":
@@ -29,6 +30,7 @@ def examples(report):
 
 
 def export_sft_dataset(root, config, n, length=token_length):
+    require_training_thinking(config["student"])
     train = config["training"]
     pool = train["pool"]
     directory = root / "datasets" / f"round_{n:03}"
@@ -46,7 +48,8 @@ def export_sft_dataset(root, config, n, length=token_length):
         raise ValueError(f"Unknown demonstration pool {pool}")
     path = directory / "train.jsonl"
     info = {"path": str(path), "round": n, "pool": pool, "samples": 0, "sources": [], "student": checkpoint,
-            "context_length": train["sequence_length"], "preserve_history_cot": config["student"]["preserve_history_cot"]}
+            "context_length": train["sequence_length"], "preserve_history_cot": config["student"]["preserve_history_cot"],
+            "enable_thinking": config["student"].get("enable_thinking", True)}
     with NamedTemporaryFile("w", dir=directory, encoding="utf-8", delete=False) as stream:
         temp = Path(stream.name)
     try:
@@ -58,7 +61,7 @@ def export_sft_dataset(root, config, n, length=token_length):
                 indices = []
                 for sample in examples(report):
                     index = sample["metadata"]["step_index"]
-                    size = length(sample["messages"], sample["tools"], checkpoint, False)
+                    size = length(sample["messages"], sample["tools"], checkpoint, False, info["enable_thinking"])
                     if size > train["sequence_length"]:
                         raise ValueError(f"{report['id']} step {index}: {size} tokens exceeds {train['sequence_length']}")
                     stream.write(json.dumps(sample, ensure_ascii=False) + "\n")

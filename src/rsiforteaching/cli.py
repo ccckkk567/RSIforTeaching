@@ -14,6 +14,7 @@ from rsiforteaching.evaluation.metrics import summarize
 from rsiforteaching.integrations.service import StudentService
 from rsiforteaching.integrations.swanlab import reporting
 from rsiforteaching.state import read
+from rsiforteaching.student.harness import require_training_thinking
 from rsiforteaching.workflows.experiment import evaluate_student, initialize, open_run, run_experiment
 
 
@@ -34,6 +35,7 @@ async def dispatch(args):
     if args.command in ("train", "export-sft"):
         root = Path(args.run_dir).resolve()
         config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+        require_training_thinking(config["student"])
         state = read(root / "state.json")
         stage = "train" if args.command == "train" else "export"
         if state["stage"] != stage or state["round"] != args.round:

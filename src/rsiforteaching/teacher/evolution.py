@@ -50,7 +50,7 @@ async def evolve(root, config, memory, state, through, completed, trigger, retry
             except (ValueError, OSError, KeyError, TypeError) as error:
                 call["error"] = str(error)
                 write(path, record)
-                if attempt == config["learning"]["corrections"]:
+                if call.get("issue_kind") not in (None, "format") or attempt == config["learning"]["corrections"]:
                     raise
                 data["correction"] = {"base_version": version, "previous_update_applied": False,
                                       "previous_output": call.get("raw"), "error": str(error)}

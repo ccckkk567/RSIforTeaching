@@ -2,7 +2,20 @@
 
 [V2 Pilot 的配置、Helios 提交和查看进度](docs/helios-pilot-v2.md)。两个模型共享 SWE-Gym Train64 / Dev32，运行一轮，跳过 Test。
 
-面向 SWE-bench Verified 和 Terminal-Bench 的教学与全参数 SFT 实验。Teacher 使用固定的 Kimi K3.1-Pro，通过反思经验和修改 Skills 学习。Student 使用 Qwen3.5-0.8B 或 4B，通过成功教学轨迹更新权重。Harbor 提供任务环境和 verifier。
+面向 SWE-bench Verified、Terminal-Bench 和原生 ALFWorld 的教学与全参数 SFT 实验。Teacher 通过反思经验和修改 Skills 学习。旧配置默认使用 Tinker Kimi K3.1-Pro，Azure GPT 使用独立配置。Student 使用 Qwen3.5-0.8B 或 4B，通过成功教学轨迹更新权重。
+
+## ALFWorld 与 Azure GPT
+
+在工作流环境中安装 `python -m pip install -e '.[azure,alfworld,tokenizer]'`。通过密钥管理服务向工作流注入 `AZURE_OPENAI_API_KEY`，无需 Tinker 凭证。设置 `ALFWORLD_DATA`，其下应有 `json_2.1.1`。在机器本地 YAML 中填写模型、推理、训练和输出路径。若启用 SwanLab，还需安装 `.[tracking]`。保留实验名 `alfworld-gpt-explicit-reasoning-v1`。`--local` 会覆盖同名字段，不能用旧 Kimi 运行目录续跑。
+
+```bash
+rsiforteaching run --config configs/experiments/alfworld-gpt-4B.yaml \
+  --local configs/local/hpc.yaml --method ours
+```
+
+该实验沿用 64 个训练任务、32 个 dev 任务和一轮教学。改用 `--method expert_sft` 可运行同一教师的专家基线。[教师配置](configs/teachers/azure-gpt.yaml) 使用 Azure Responses 部署 `gpt-6.2-sol`。Expert 用前导 `<think>…</think>` 标明可见的任务说明，主动示范和纠错使用 `task_response.reasoning`。三者都训练当前步说明和动作。API 内部推理、教学决定及被拒绝的提案不作为训练目标。
+
+上下文预算为应用侧设置，使用 `o200k_base` 估算并预留 4096 tokens。首次使用时需要可访问编码表或已有缓存，实际用量见 `teacher_calls.jsonl`。4B 明确启用 `student.enable_thinking`，旧配置缺省为 true。设为 false 仅支持独立 `evaluate` 或 `base` 推理，教学和 SFT 会拒绝该配置。0.8B 未自动切换。
 
 ## 在 HPC 首次运行
 
@@ -32,7 +45,7 @@ cp configs/hpc.example.yaml configs/local/hpc.yaml
 | `training.extra_args` | 对应分配的 Megatron 并行与精度参数。覆盖列表会替换整个列表 |
 | `name`、`output_root` | 实验名和可持续写入的共享输出目录。新实验使用新名称 |
 
-将 Teacher 凭据通过集群密钥机制导出为 `TINKER_API_KEY`。Base 启用上报时可安装 `.[harbor,tokenizer,tracking]`，仅独立评估可安装 `.[harbor,tokenizer]`。两者都需要实际 Student 推理环境。HPC 的 Python 依赖和集群容器后端须由该分配实际支持。
+使用 Tinker 时将 Teacher 凭据通过集群密钥机制导出为 `TINKER_API_KEY`。Base 启用上报时可安装 `.[harbor,tokenizer,tracking]`，仅独立评估可安装 `.[harbor,tokenizer]`。两者都需要实际 Student 推理环境。HPC 的 Python 依赖和集群容器后端须由该分配实际支持。
 
 HPC 示例使用 SwanLab online 模式。启动前配置 `SWANLAB_API_KEY` 或使用已有登录状态。按轮指标、本地汇总和旧结果导入见[实验设置](docs/experiments.md#按轮汇总与-swanlab)。
 
@@ -68,4 +81,4 @@ rsiforteaching summarize --run-dir "$RUN"
 
 本地未启动 Harbor 容器、Tinker、SGLang、Ray 或 slime 训练，未测得 benchmark 分数。实际 tokenizer 的 token 级 mask 核对命令见 [实验设置](docs/experiments.md)。随附 Prompt/Skills 是首版可运行 seed，正式研究前仍需打磨。
 
-新运行使用 `-ctx1` 名称。SWE 与原生 ALFWorld 都支持完整 Teacher 示范；Skills 按用途输入，Teaching/Reflection 仅读取预算内未消费经验。见[教学协议](docs/algorithm.md)、[SWE 提交](docs/helios-pilot-v2.md)和[ALFWorld 提交](docs/alfworld-pilot.md)。
+Kimi 的 CTX1 运行使用 `-ctx1` 名称。SWE 与原生 ALFWorld 都支持完整 Teacher 示范。Skills 按用途输入，Teaching/Reflection 仅读取预算内未消费经验。见[教学协议](docs/algorithm.md)、[SWE 提交](docs/helios-pilot-v2.md)和[ALFWorld 提交](docs/alfworld-pilot.md)。

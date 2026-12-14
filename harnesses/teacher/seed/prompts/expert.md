@@ -1,0 +1,2 @@
+For this reply, include a visible explanation prefix even when the task asks for the action alone. Begin with exactly one <think>explanation</think> block. After removing this prefix, the remainder must follow the task's output rules exactly.
+For a text action, put the single action on the next line. When using tools, make the actual native function call and keep its arguments out of the explanation. The block alone suffices as text alongside the call. For a final answer without a tool call, give a nonempty answer after the block.

@@ -1,8 +1,10 @@
 import json
+from copy import deepcopy
 from pathlib import Path
 
 from rsiforteaching.attempts import current_attempt, utc_now
-from rsiforteaching.integrations.tinker import generate
+from rsiforteaching.data.records import Response
+from rsiforteaching.integrations.teacher_provider import generate
 from rsiforteaching.state import append, read
 from rsiforteaching.teacher.inputs import teacher_reply_view
 from rsiforteaching.teacher.memory import Memory
@@ -22,13 +24,31 @@ def teaching_view(root, config, method):
             "history": memory.history(through, config["learning"]["history_chars"], after=after)}
 
 
+def validate_demonstration(response, tools):
+    explanation = response.reasoning.strip()
+    if not explanation or "<think>" in explanation or "</think>" in explanation:
+        raise ValueError("Expected a nonempty plain-text task explanation")
+    allowed = {tool["function"]["name"] for tool in tools}
+    if any(call.name not in allowed for call in response.tool_calls):
+        raise ValueError("Tool not offered by the student environment")
+    if not tools and len(response.content.strip().splitlines()) != 1:
+        raise ValueError("Expected one native action line")
+
+
 class Teacher:
     def __init__(self, root, config, view, round_no, source_id):
         self.round = round_no
         self.source_id = str(source_id)
         self.root, self.config, self.view = root, config, view
         self.prompts = Path(config["assets"]) / "teacher/seed/prompts"
+        self.explicit = config.get("teacher", {}).get("task_reasoning") == "explicit"
         self.session = []
+
+    def reasoning_prompt(self, name):
+        path = self.prompts / name
+        if not path.is_file():
+            path = Path(self.config["project"]) / "harnesses/teacher/seed/prompts" / name
+        return path.read_text(encoding="utf-8")
 
     async def call(self, purpose, messages, tools=(), **options):
         config = self.config["teacher"]
@@ -36,19 +56,44 @@ class Teacher:
             sampling = config["sampling"]
             budget = config.get("evolution_max_tokens", sampling["max_tokens"])
             config = {**config, "sampling": {**sampling, "max_tokens": budget}}
-        reply = await generate(config, messages, tools, **options)
         directory = current_attempt.get()
-        append(directory / "teacher_calls.jsonl", {"purpose": purpose, "version": self.view["version"],
-               "time": utc_now(), "attempt_id": directory.name, "round": self.round, "source_id": self.source_id,
-               "usage": reply.usage, "issue": reply.issue})
+        log = {"purpose": purpose, "version": self.view["version"], "time": utc_now(),
+               "attempt_id": directory.name, "round": self.round, "source_id": self.source_id,
+               "provider": config.get("provider", "tinker"), "deployment": config["model"],
+               "max_tokens": config["sampling"]["max_tokens"], "usage": {}}
+        try:
+            reply = await generate(config, messages, tools, **options)
+            if purpose == "expert" and self.explicit and not reply.issue:
+                try:
+                    validate_demonstration(reply.response, tools)
+                except ValueError as error:
+                    reply.response, reply.issue, reply.issue_kind = None, str(error), "format"
+            log.update(usage=reply.usage, issue=reply.issue, issue_kind=reply.issue_kind)
+        except Exception as error:
+            log["issue"] = str(error)
+            raise
+        finally:
+            append(directory / "teacher_calls.jsonl", log)
         return reply
 
     async def expert(self, request):
-        return await self.call("expert", request.messages, request.tools)
+        messages = request.messages
+        if self.explicit:
+            messages = deepcopy(messages)
+            instructions = self.reasoning_prompt("task_reasoning.md") + "\n" + self.reasoning_prompt("expert.md")
+            if messages and messages[0]["role"] == "system":
+                messages[0]["content"] += "\n" + instructions
+            else:
+                messages.insert(0, {"role": "system", "content": instructions})
+        return await self.call("expert", messages, request.tools)
 
     async def structured(self, purpose, data, record):
         protocol = self.config["interaction"][data["phase"] + "_prompt"] if purpose == "teaching" else purpose + ".md"
         system = "\n".join((self.prompts / name).read_text(encoding="utf-8") for name in ("base.md", protocol))
+        if purpose == "teaching" and self.explicit:
+            system += ("\nFor teacher_act and revise, apply the following only to task_response.reasoning. "
+                       "Use nonempty plain text in that field. Return the JSON object without thinking tags.\n"
+                       + self.reasoning_prompt("task_reasoning.md"))
         body = {"skills": skills_for_stage(self.view["skills"], purpose), "history": self.view["history"], **data}
         payload = json.dumps(body, ensure_ascii=False)
         limit = self.config["learning"].get("input_chars")
@@ -78,11 +123,17 @@ class Teacher:
                                f"deduplicated={budget['deduplicated_prompt_tokens']} final={budget['final_prompt_tokens']} "
                                f"remaining_excess={budget['remaining_excess_tokens']} input tokens")
             raise ValueError(record["issue"])
-        if reply.issue or not reply.response or reply.response.tool_calls:
-            raise ValueError(reply.issue or "Expected JSON text")
-        value = json.loads(reply.response.content)
-        if not isinstance(value, dict):
-            raise ValueError("Expected JSON object")
+        if reply.issue:
+            raise ValueError(reply.issue)
+        try:
+            if not reply.response or reply.response.tool_calls:
+                raise ValueError("Expected JSON text")
+            value = json.loads(reply.response.content)
+            if not isinstance(value, dict):
+                raise ValueError("Expected JSON object")
+        except ValueError as error:
+            record.update(issue_kind="format", issue=str(error))
+            raise
         return value
 
     async def decide(self, phase, request, proposal, log):
@@ -93,5 +144,12 @@ class Teacher:
         choices = ("student_act", "teacher_act") if phase == "pre" else ("accept", "revise")
         if decision.get("decision") not in choices or not isinstance(decision.get("reason"), str):
             raise ValueError(f"Invalid {phase} decision")
+        if self.explicit and decision["decision"] in ("teacher_act", "revise"):
+            task = decision["task_response"]
+            response = Response.model_validate(task)
+            if task.get("content", "").lstrip().startswith("<think>"):
+                raise ValueError("Put the explanation in task_response.reasoning only")
+            validate_demonstration(response, request.tools)
+            decision["task_response"] = response
         self.session.append({k: decision[k] for k in ("decision", "reason")})
         return decision

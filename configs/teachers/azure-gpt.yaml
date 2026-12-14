@@ -1,0 +1,14 @@
+teacher:
+  provider: azure_responses
+  model: gpt-6.2-sol
+  base_url: https://htx-fl.services.ai.azure.com/openai/v1/
+  api_key_env: AZURE_OPENAI_API_KEY
+  task_reasoning: explicit
+  reasoning: {effort: medium}
+  # Application budget including output, with a margin for approximate token counts.
+  context_length: 262144
+  budget_safety_tokens: 4096
+  sampling: {max_tokens: 32768, temperature: null, top_p: null}
+  evolution_max_tokens: 32768
+  timeout_sec: 180
+  max_retries: 3

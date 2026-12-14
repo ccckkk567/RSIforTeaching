@@ -47,6 +47,14 @@ def required(mapping, key):
     return value
 
 
+def student_environment(config):
+    env = os.environ.copy()
+    env.pop("AZURE_OPENAI_API_KEY", None)
+    if name := config.get("teacher", {}).get("api_key_env"):
+        env.pop(name, None)
+    return env
+
+
 def run_dir(config):
     parts = [config["name"], config["benchmark"]["name"], config["student"]["variant"], config["method"]]
     if any(not re.fullmatch(r"[\w.-]+", p) or p in (".", "..") for p in parts):

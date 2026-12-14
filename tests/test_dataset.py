@@ -42,3 +42,8 @@ class DatasetTest(unittest.TestCase):
             self.assertNotIn("REJECTED", str(last))
             with self.assertRaisesRegex(ValueError, "r1 step 0"):
                 export_sft_dataset(root, cfg, 1, lambda *args: 501)
+            self.assertTrue(data["enable_thinking"])
+            student["enable_thinking"] = False
+            self.assertFalse(build_request(history, student).generation["chat_template_kwargs"]["enable_thinking"])
+            with self.assertRaisesRegex(ValueError, "enable_thinking"):
+                export_sft_dataset(root, cfg, 1)

@@ -3,11 +3,14 @@ import time
 from pathlib import Path
 
 from rsiforteaching.attempts import current_attempt
-from rsiforteaching.config import required
+from rsiforteaching.config import required, student_environment
 from rsiforteaching.state import read, write
+from rsiforteaching.student.harness import require_training_thinking
 
 
 async def train_student(root, config, dataset, n, resume=False):
+    require_training_thinking(config["student"])
+    require_training_thinking(dataset)
     if not dataset["samples"]:
         raise ValueError("No trainable samples")
     train = config["training"]
@@ -58,7 +61,8 @@ async def train_student(root, config, dataset, n, resume=False):
     log_path = current_attempt.get() / f"train-round-{n:03}.log"
     print(f"Starting training: {log_path}", flush=True)
     with log_path.open("ab") as log:
-        proc = await asyncio.create_subprocess_exec(*cmd, cwd=repo, stdout=log, stderr=asyncio.subprocess.STDOUT)
+        proc = await asyncio.create_subprocess_exec(*cmd, cwd=repo, env=student_environment(config),
+                                                     stdout=log, stderr=asyncio.subprocess.STDOUT)
         if await proc.wait():
             raise RuntimeError(f"slime exited {proc.returncode}. See {log_path}")
     step = int(tracker.read_text().strip())
@@ -66,6 +70,7 @@ async def train_student(root, config, dataset, n, resume=False):
     if not (save / f"iter_{step:07d}").is_dir() or not (model / "config.json").is_file() or not any(model.glob("*.safetensors")):
         raise FileNotFoundError(f"Missing training or HF export at iteration {step} under {directory}")
     result = {"round": n, "source_student_checkpoint": str(source), "dataset_ref": dataset["path"],
+              "enable_thinking": dataset.get("enable_thinking", True),
               "training_checkpoint_path": str(save), "inference_model_path": str(model),
               "iteration": step, "seconds": time.monotonic() - start, "command": cmd, "config": train}
     print(f"Finished SFT at iteration {step}", flush=True)

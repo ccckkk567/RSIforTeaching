@@ -63,6 +63,14 @@ def teacher_reply_view(reply_dict):
         raw.pop("created", None)
         if raw.get("object") == "chat.completion":
             del raw["object"]
+    elif (raw.get("status") == "completed" and isinstance(raw.get("output"), list)
+          and not raw.get("error") and not raw.get("incomplete_details")):
+        from rsiforteaching.integrations.azure_openai import visible_response
+        try:
+            if visible_response(raw["output"]).model_dump() == response:
+                del raw["output"]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            pass  # Preserve unrecognized evidence.
     elif {"reasoning_content", "content", "tool_calls", "sample_stop"} <= raw.keys():
         _remove_duplicate_message(raw, response)
     return view

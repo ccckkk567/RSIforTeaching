@@ -10,7 +10,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from rsiforteaching.attempts import current_attempt
+from rsiforteaching.config import load_config
 from rsiforteaching.integrations import tinker
+from rsiforteaching.integrations.teacher_provider import teacher_session
 from rsiforteaching.state import read, rows, write
 from rsiforteaching.teacher.harness import Teacher
 from rsiforteaching.teacher.reflection import reflect
@@ -82,6 +84,38 @@ class ReflectionInputTest(unittest.IsolatedAsyncioTestCase):
         await self.teacher.structured(purpose, data, record)
         prompt = self.sample.call_args.kwargs["prompt"]
         return record, json.loads(prompt.chat[-1]["content"])
+
+    async def test_azure_sends_fitted_input_and_skips_unfit(self):
+        self.config["teacher"] = load_config("configs/experiments/alfworld-gpt-4B.yaml")["teacher"]
+        self.config["teacher"].update(context_length=24000, budget_safety_tokens=1000, sampling={"max_tokens": 100})
+        output = [{"type": "message", "content": [{"type": "output_text", "text": '{"experiences":[]}'}]}]
+        result = SimpleNamespace(model_dump=lambda **kw: dict(status="completed", output=output))
+        client = AsyncMock()
+        client.responses.create.return_value = result
+        encoder = SimpleNamespace(encode_ordinary=list)
+        with patch.dict(sys.modules, {"openai": SimpleNamespace(APIStatusError=RuntimeError),
+                                      "tiktoken": SimpleNamespace(get_encoding=lambda _: encoder)}), \
+                patch("rsiforteaching.integrations.azure_openai._client", return_value=client) as create:
+            async with teacher_session():
+                record = {}
+                data = dict(kind="rollout", evidence=fixture())
+                await self.teacher.structured("reflection", data, record)
+                budget = record["input_budget"]
+                self.assertEqual((budget["mode"], budget["context_length"]), ("clipped", 23000))
+                params = client.responses.create.await_args.kwargs
+                self.assertIn("Reflection view omitted", params["input"][-1]["content"])
+                self.assertEqual(params["max_output_tokens"], 100)
+                self.assertNotIn("temperature", params)
+                await self.teacher.structured("reflection", dict(kind="student_learning"), {})
+                data["evidence"]["task"]["protected"] = "X" * 25000
+                with self.assertRaisesRegex(ValueError, "remaining_excess"):
+                    await self.teacher.structured("reflection", data, {})
+                self.assertEqual(client.responses.create.await_count, 2)
+                client.responses.create.side_effect = OSError("unavailable")
+                with self.assertRaisesRegex(RuntimeError, "OSError"):
+                    await self.teacher.structured("reflection", dict(kind="student_learning"), {})
+            create.assert_called_once()
+            client.close.assert_awaited_once()
 
     async def test_original_and_scope(self):
         evidence = fixture()
