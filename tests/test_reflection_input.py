@@ -104,7 +104,7 @@ class ReflectionInputTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(blocks[-1], {"type": "input_text", "text": payload[start:]})
 
     async def test_azure_sends_fitted_input_and_skips_unfit(self):
-        self.config["teacher"] = load_config("configs/experiments/alfworld-gpt-4B.yaml")["teacher"]
+        self.config["teacher"] = load_config("configs/experiments/alfworld.yaml")["teacher"]
         self.config["teacher"].update(context_length=24000, budget_safety_tokens=1000,
                                       sampling={"max_tokens": 100}, evolution_max_tokens=100)
         self.teacher = Teacher(self.root, self.config, self.view, 1, "source")

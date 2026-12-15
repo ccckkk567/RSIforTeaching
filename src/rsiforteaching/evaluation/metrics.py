@@ -1,7 +1,10 @@
 from collections import Counter, defaultdict
 from pathlib import Path
 
+import yaml
+
 from rsiforteaching.state import read, rows
+from rsiforteaching.workflows.sources import record_teacher_version, round_finished, student_at, teacher_at
 
 
 def verdict(result, benchmark):
@@ -36,6 +39,14 @@ def read_evaluation(path):
     if counts.keys() - {"passed", "failed"} or result["total"] != sum(counts.values()) or not result["total"]:
         raise ValueError(f"Invalid evaluation in {path}. Start a new run.")
     return result
+
+
+def saved_score(path, split, n, checkpoint=None):
+    report = read_evaluation(path)
+    if (report["split"] != split or report["round"] != n or not 0 <= report["success_rate"] <= 1
+            or checkpoint is not None and checkpoint != report["student"]):
+        raise ValueError(f"Inconsistent evaluation in {path}")
+    return report
 
 
 def appworld_tasks(benchmark, phase):
@@ -102,20 +113,25 @@ def _round(n):
     }
 
 
+USAGE_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens", "cache_write_tokens", "seconds")
+COST_KEYS = ("round", "purpose", "phase", "provider", "deployment", "cache_mode")
+
+
 def _count(ledger, kind, reply):
     if not reply or "usage" not in reply:
         return
-    usage = reply["usage"]
+    usage = reply["usage"] or {}
     stats = ledger.setdefault(kind, {"calls": 0})
     stats["calls"] += 1
-    for key in ("prompt_tokens", "completion_tokens", "total_tokens", "seconds"):
+    for key in USAGE_FIELDS:
         if usage.get(key) is not None:
             stats[key] = stats.get(key, 0) + usage[key]
+            stats[key + "_calls"] = stats.get(key + "_calls", 0) + 1
     if any(usage.get(k) is None for k in ("prompt_tokens", "completion_tokens")):
         stats["missing_token_usage_calls"] = stats.get("missing_token_usage_calls", 0) + 1
 
 
-def summarize(root):
+def summarize(root, config=None):
     state = read(root / "state.json")
     rounds, usages, actions = {}, {}, Counter()
 
@@ -123,6 +139,17 @@ def summarize(root):
         if n not in rounds:
             rounds[n] = _round(n)
         return rounds[n]
+
+    identity = {}
+    if config is None and (root / "config.yaml").is_file():
+        config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf8"))
+    if config and "standalone" not in config:
+        identity = dict(run_id=root.relative_to(config["output_root"]).as_posix(), experiment=config["name"],
+                        benchmark=config["benchmark"]["name"], student=config["student"]["variant"],
+                        condition=config.get("condition"), seed=config["seed"], source=config.get("source", {}),
+                        resolved_source=config.get("resolved_source", {}))
+        for n in range(state["round"] + 1):
+            bucket(n)
 
     def count_log(directory, entry, phase):
         for item in rows(directory / "teaching_log.jsonl"):
@@ -136,10 +163,6 @@ def summarize(root):
                 _count(ledger, "student." + phase, proposal)
                 if continuation and continuation.get("usage"):
                     _count(ledger, f"student.{phase}.continuation", continuation)
-                if phase == "teaching":
-                    for key in ("pre", "post"):
-                        _count(ledger, "teacher.teaching", item.get(key))
-                    _count(ledger, "teacher.expert", item.get("expert"))
 
     for directory in (root / "rollouts").glob("*/"):
         if (directory / "failure.json").exists():
@@ -154,7 +177,7 @@ def summarize(root):
             status = result["status"]
             teaching[status if status in ("passed", "failed") else "invalid"] += 1
             version = result.get("teacher_version")
-            if version is not None and version != "":
+            if status in ("passed", "failed") and version not in (None, ""):
                 entry["teacher_evolution"]["versions_used"][str(version)] += 1
         count_log(directory, entry, "teaching")
         for event in rows(directory / "trajectory.jsonl"):
@@ -191,10 +214,20 @@ def summarize(root):
             entry = bucket(trial["round"]) if trial is not None else None
             count_log(log.parent, entry, batch.parent.name)
 
-    logs = root / "logs"
-    for path in [logs / "teacher_calls.jsonl", *sorted(logs.glob("attempts/*/teacher_calls.jsonl"))]:
+    costs = {}
+    for path in sorted(root.glob("logs/attempts/*/teacher_calls.jsonl")):
         for call in rows(path):
-            _count(usages, "teacher." + call["purpose"], call)
+            call.setdefault("usage", {})
+            kind = "teacher." + call["purpose"]
+            _count(usages, kind, call)
+            if call.get("round") is not None:
+                _count(bucket(call["round"])["usage"], kind, call)
+            if call["purpose"] != "teaching":
+                call.pop("phase", None)
+            key = tuple(call.get(field) for field in COST_KEYS)
+            stats = costs.setdefault(key, dict(zip(COST_KEYS, key), calls=0, failures=0))
+            _count(costs, key, call)
+            stats["failures"] += int(bool(call.get("issue") or call.get("issue_kind")))
     demo_ids = {}
     teaching_successes = 0
     for demo in rows(root / "demonstrations/index.jsonl"):
@@ -205,22 +238,16 @@ def summarize(root):
 
     for experience in rows(root / "memory/experiences.jsonl"):
         bucket(experience["round"])["teacher_evolution"]["experiences"] += 1
-    for pattern in ("rollouts/*/reflection.json", "evaluations/dev/learning_*.json"):
-        for path in root.glob(pattern):
-            reflection = read(path)
-            ledger = bucket(reflection["round"])["usage"]
-            for attempt in [*reflection.get("previous_attempts", []), reflection]:
-                _count(ledger, "teacher.reflection", attempt["call"])
     evolutions = []
+    versions = {}
     for path in sorted(root.glob("evolution/evolution_*.json")):
         record = read(path)
+        record_teacher_version(versions, record)
         entry = bucket(record["round"])
         status = record["status"]
         evolutions.append(status)
         entry["teacher_evolution"]["evolutions"] += 1
         entry["teacher_evolution"][status] += 1
-        for attempt in record["attempts"]:
-            _count(entry["usage"], "teacher.evolution", attempt)
 
     samples, training = {}, []
     for path in sorted(root.glob("datasets/*/dataset.json")):
@@ -231,9 +258,9 @@ def summarize(root):
             "trajectories": len({s["rollout"] for s in data["sources"]}), "supervised_target_tokens": None}
     for path in sorted(root.glob("checkpoints/*/checkpoint.json")):
         checkpoint = read(path)
-        brief = {k: checkpoint[k] for k in ("round", "seconds", "source_student_checkpoint", "inference_model_path")}
+        brief = {k: checkpoint.get(k) for k in ("round", "seconds", "source_student_checkpoint", "inference_model_path")}
         training.append(brief)
-        bucket(checkpoint["round"])["training"] = {**brief, "iteration": checkpoint["iteration"]}
+        bucket(checkpoint["round"])["training"] = {**brief, "iteration": checkpoint.get("iteration")}
 
     for n, entry in rounds.items():
         teaching = entry["teaching"]
@@ -241,12 +268,16 @@ def summarize(root):
         counts = entry["behavior"]["counts"]
         total = sum(counts.values())
         entry["behavior"]["fractions"] = {key: count / total if total else None for key, count in counts.items()}
-        if n == 0:
-            entry["complete"] = entry["student_performance"]["dev"] is not None
-        else:
-            entry["complete"] = n < state["round"] or (n == state["round"] and state["stage"] in ("test", "done"))
+        dev = entry["student_performance"]["dev"]
+        entry["complete"] = bool(dev and not dev["invalid"]) if n == 0 else round_finished(state, n)
+        if identity:
+            teacher = teacher_at(root, state, n, required=False, versions=versions)
+            entry["teacher_end_version"] = teacher["version"]
+            entry["teacher_end_skills"] = teacher["skills"]
+            entry["hf_path"] = student_at(root, config, n, required=False)["checkpoint"]
 
-    return {"run": str(root), "method": state["method"], "stage": state["stage"], "version": state["version"],
+    return {**identity, "round": state["round"], "teacher_costs": list(costs.values()),
+            "run": str(root), "method": state["method"], "stage": state["stage"], "version": state["version"],
             "teaching_successes": teaching_successes, "actions": dict(actions), "usage": usages,
             "rollout_reflections": state["reflections"], "evolutions": evolutions,
             "sft_samples": samples, "training": training, "evaluations": evaluations,

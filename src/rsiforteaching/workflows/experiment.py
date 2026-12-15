@@ -4,7 +4,7 @@ from pathlib import Path
 import yaml
 
 from rsiforteaching.attempts import attempt
-from rsiforteaching.config import required, run_dir
+from rsiforteaching.config import check_ancestors, required, run_dir
 from rsiforteaching.data.dataset import export_sft_dataset
 from rsiforteaching.evaluation.feedback import diagnostics, summarize_interaction, summarize_sft_data
 from rsiforteaching.evaluation.metrics import evaluation, read_evaluation, require_valid_report, summarize
@@ -16,6 +16,7 @@ from rsiforteaching.state import read, update, write
 from rsiforteaching.student.harness import require_training_thinking
 from rsiforteaching.teacher.skills import snapshot
 from rsiforteaching.workflows.learning import TeacherLearning
+from rsiforteaching.workflows.sources import resolve_sources, workflow_config
 
 
 def initialize(root, config):
@@ -61,12 +62,15 @@ def open_run(config, resume):
     if (root / "state.json").exists():
         if not resume:
             raise ValueError(f"Run already exists: {root}. Use --resume or choose another experiment name.")
-        saved = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+        saved = workflow_config(root)
+        resolve_sources(config, saved)
         if scientific_config(saved) != scientific_config(config):
             raise ValueError("Resume with the saved experiment configuration")
     elif resume:
         raise FileNotFoundError(f"Cannot resume without {root / 'state.json'}")
     else:
+        check_ancestors(root, config["output_root"])
+        resolve_sources(config)
         initialize(root, config)
     return root
 

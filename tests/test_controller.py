@@ -64,7 +64,7 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plain.response, Response(tool_calls=reply.response.tool_calls))
 
     async def test_explicit_demonstrations(self):
-        cfg = load_config("configs/experiments/alfworld-gpt-4B.yaml")
+        cfg = load_config("configs/experiments/alfworld.yaml")
         req = build_request([{"role": "system", "content": "One action"}, {"role": "user", "content": "Find a mug"}],
                             cfg["student"], tools=[])
         original = req.model_dump()
@@ -168,7 +168,8 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
                             ("pilot", '{"decision":"teacher_act","reason":"private"}'),
                             ("pilot", '{"decision":"teacher_act","reason":"private","task_response":{"content":42}}')):
             with self.subTest(model=model, text=text), TemporaryDirectory() as tmp:
-                cfg = load_config(f"configs/experiments/alfworld-{model}-4B.yaml")
+                entry = "alfworld.yaml" if model == "gpt" else "alfworld-pilot-4B.yaml"
+                cfg = load_config(f"configs/experiments/{entry}")
                 req = build_request([], cfg["student"], tools=[])
                 root = Path(tmp)
                 self.addCleanup(current_attempt.reset, current_attempt.set(root))
@@ -190,7 +191,7 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("PRIVATE_SENTINEL", (root / "teaching_log.jsonl").read_text(encoding="utf-8"))
 
     async def test_failed_revision_usage(self):
-        cfg = load_config("configs/experiments/alfworld-gpt-4B.yaml")
+        cfg = load_config("configs/experiments/alfworld.yaml")
         req = build_request([], cfg["student"], tools=[])
         student = AsyncMock()
         student.generate.return_value = Reply(response=Response(content="inventory"))

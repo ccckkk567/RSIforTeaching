@@ -28,7 +28,7 @@ class AppWorldTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.addCleanup(current_attempt.reset, current_attempt.set(self.root))
-        self.cfg = load_config("configs/experiments/appworld-4B.yaml")
+        self.cfg = load_config("configs/experiments/appworld.yaml")
         self.model = self.cfg["student"]["model_path"] = str(self.root / "model")
         self.tasks = ["scene_1", "scene_2", "scene_3"]
         for key in ("train", "dev", "test_challenge"):
@@ -134,7 +134,7 @@ class AppWorldTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_independent_scores_and_feedback(self):
         del self.cfg["training"]
-        self.cfg.update(method="base", output_root=str(self.root))
+        self.cfg.update(method="base", output_root=str(self.root / "outputs"))
         standalone = evaluation_root(self.cfg, "test_challenge", None)
         with patch.object(appworld, "session", self.session), patch.object(appworld, "choose", self.select), \
                 patch.object(appworld, "Teacher", side_effect=AssertionError):

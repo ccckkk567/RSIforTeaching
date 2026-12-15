@@ -1,6 +1,6 @@
 # AppWorld 单卡教学
 
-[首轮配置](../configs/experiments/appworld-4B.yaml) 使用一张 H200、Qwen3.5-4B 原生 thinking 和 Azure `gpt-6.2-sol`。依次运行 6 题独立基线、12 题教学、成功轨迹导出、单卡 SFT、相同 6 题复评和慢反馈。每 6 道教学题固定一次教师快照。仅 `ours` 学习，`static_teaching` 使用固定教师，`expert_sft` 使用专家示范，`base` 只评估学生。
+[首轮配置](../configs/experiments/appworld.yaml) 使用一张 H200、Qwen3.5-4B 原生 thinking 和 Azure `gpt-6.2-sol`。依次运行 6 题独立基线、12 题教学、成功轨迹导出、单卡 SFT、相同 6 题复评和慢反馈。每 6 道教学题固定一次教师快照。仅 `ours` 学习，`static_teaching` 使用固定教师，`expert_sft` 使用专家示范，`base` 只评估学生。
 
 ## 数据与评分
 
@@ -21,8 +21,8 @@
 仅在已有作业不再读取该目录、本地接入提交已推送、集群分支为 main 且工作区干净时快进。若有分叉或本地修改，先保留现场。以下示例使用现有模型软链接及两个 GPU 启动器。
 
 ```bash
-export ACCOUNT=prjsnnn0000269
-export WORK=/scratch/prjsnnn0000269/Students/shuming/cjk
+export ACCOUNT="${ACCOUNT:?Set your assigned Orion account}"
+export WORK="${WORK:?Set your assigned Orion workspace}"
 export REPO="$WORK/code/RSIforTeaching"
 cd "$REPO"
 git status --short --branch
@@ -39,7 +39,7 @@ mkdir -p configs/local "$WORK/logs" "$WORK/tmp" "$WORK/outputs"
 ### configs/local/runtime.sh
 
 ```bash
-export WORK=/scratch/prjsnnn0000269/Students/shuming/cjk
+export WORK="${WORK:?Set your assigned Orion workspace}"
 export REPO="$WORK/code/RSIforTeaching"
 export APPWORLD_ROOT="$WORK/data/appworld"
 export IMAGE="$WORK/containers/python.sif"
@@ -47,8 +47,7 @@ export CONTROL="$WORK/envs/teaching"
 export PYTHON_MODULE=uv/0.11.14
 export CONTROL_PYTHON="$WORK/runtimes/python/cpython-3.12.13-linux-x86_64-gnu/bin/python3.12"
 GPU_MODULES=(gcc/13.1.0 cmake/3.30.5)
-export HF_HUB_CACHE=/scratch/prjsnnn0000269/hf_cache/hub
-export HF_DATASETS_CACHE=/scratch/prjsnnn0000269/hf_cache/datasets
+# 保留现有共享模型缓存路径
 ```
 
 这台机器的 ioqueue 曾在 python/3.12.5 建环境时报 Illegal instruction，以上示例复用已有的独立 CPython。若有 CPU、GPU 均可用的 Python 3.12 模块，可将 `PYTHON_MODULE` 设为该模块并取消 `CONTROL_PYTHON`，默认使用 `python3.12`。若只有目标 GPU 节点有合适构建，在该队列创建主控。不要复制 venv。GPU 启动器自行加载全部模块时可用 `GPU_MODULES=()`。
@@ -56,27 +55,29 @@ export HF_DATASETS_CACHE=/scratch/prjsnnn0000269/hf_cache/datasets
 ### configs/local/appworld.yaml
 
 ```yaml
-output_root: /scratch/prjsnnn0000269/Students/shuming/cjk/outputs
+output_root: $WORK/outputs
+model_paths:
+  qwen3.5-0.8B: $WORK/models/Qwen3.5-0.8B
+  qwen3.5-4B: $WORK/models/Qwen3.5-4B
 tracking: {mode: disabled}
 student:
-  model_path: /scratch/prjsnnn0000269/Students/shuming/cjk/models/Qwen3.5-4B
   api_url_env: RSI_STUDENT_API_URL
   api_key_env: RSI_STUDENT_API_KEY
 inference:
-  python: /scratch/prjsnnn0000269/Students/shuming/cjk/scripts/inference-python
+  python: /path/to/work/scripts/inference-python
   tp: 1
   bind_host: 127.0.0.1
   readiness: log-and-http
   startup_timeout: 1800
   extra_args: [--attention-backend, triton, --mm-attention-backend, triton_attn]
 training:
-  slime_path: /scratch/prjsnnn0000269/Students/shuming/cjk/runtimes/rsiforteaching/slime
-  python: /scratch/prjsnnn0000269/Students/shuming/cjk/scripts/training-python
+  slime_path: /path/to/work/runtimes/rsiforteaching/slime
+  python: /path/to/work/scripts/training-python
   nodes: 1
   gpus_per_node: 1
 ```
 
-完整运行前确认训练启动器对应的 `$WORK/containers/slime.sif` 已打包成功。此前重打包作业为 254656，可用 `sacct -X -j 254656 --format=JobID,State,ExitCode` 查看。训练容器须能读取模型软链接指向的共享缓存、仓库和 Slime，保留仓库 src 导入路径。训练依赖需支持 Qwen3.5 和 Megatron 的 output_processor，见[接口记录](references.md)。单 rank 的 masked SFT 不支持仅修改卡数扩容。
+完整运行前确认训练启动器对应的 `$WORK/containers/slime.sif` 已打包成功。将上面的 `/path/to/work` 换成实际绝对路径，已有配置按需合并。训练容器须能读取模型软链接指向的共享缓存、仓库和 Slime，保留仓库 src 导入路径。训练依赖需支持 Qwen3.5 和 Megatron 的 output_processor，见[接口记录](references.md)。单 rank 的 masked SFT 不支持仅修改卡数扩容。
 
 ## 提交环境准备作业
 
@@ -84,7 +85,6 @@ training:
 
 ```bash
 source configs/local/runtime.sh
-ACCOUNT=prjsnnn0000269
 sbatch -A "$ACCOUNT" -p ioqueue --chdir="$REPO" -N 1 -n 1 -c 4 \
   -t 02:00:00 -J appworld -o "$WORK/logs/%x-%j.out" scripts/appworld/setup.sbatch world
 sbatch -A "$ACCOUNT" -p ioqueue --chdir="$REPO" -N 1 -n 1 -c 4 \
@@ -95,7 +95,17 @@ sbatch -A "$ACCOUNT" -p ioqueue --chdir="$REPO" -N 1 -n 1 -c 4 \
 
 每题单独启动一个无 GPU 的 [worker](../scripts/appworld/worker.sh)。三个只读挂载是 worker venv、数据和 worker.py，唯一显式可写挂载为本题 world/。环境变量按白名单传递。挂载限制不能保证断网或同 UID 秘密隔离。集群禁止这些选项时请使用管理员提供的隔离方式，禁止退回宿主机执行生成代码。
 
-## 首次运行
+## 查询路径与首次运行
+
+在登录节点的仓库根目录执行。详情见[现行实验管理](experiments.md#现行实验管理)。
+
+```bash
+args=(--student qwen3.5-4B --method ours --seed 42)
+RUN=$(bash scripts/appworld/run.sh path "${args[@]}")
+printf '%s\n' "$RUN"
+```
+
+默认路径为 `$WORK/outputs/pilot/appworld/qwen3.5-4B/ours/seed-42`。若上层已有旧状态，保留原件，在数组中加 `--name pilot-gpt` 或改用干净输出根。每次进入新 Shell 都要重新设置相同参数和 RUN。
 
 从登录节点申请计算资源。无需另开 SGLang，StudentService 会管理推理、训练间的切换。
 
@@ -113,22 +123,28 @@ source configs/local/runtime.sh
   read -r -s -p 'Azure API key: ' AZURE_OPENAI_API_KEY
   printf '\n'
   export AZURE_OPENAI_API_KEY
-  bash scripts/appworld/run.sh run --method ours
+  bash scripts/appworld/run.sh run "${args[@]}"
 )
 ```
 
-若已配置安全注入，直接执行括号中的最后一条命令。只需基线或独立评估时无需 Azure。训练环境还没就绪时，可先单独评估反馈池，结果在 base/standalone/ 下，与 ours 隔离。
+若已配置安全注入，直接执行括号中的最后一条命令。只需基线或独立评估时无需 Azure。训练环境还没就绪时，可先单独评估反馈池，结果在 `base/seed-42/standalone/external/dev/<eval_id>/` 下。
 
 ```bash
 bash scripts/appworld/run.sh evaluate --checkpoint "$WORK/models/Qwen3.5-4B" --split dev
 ```
 
-独立评估中断时，在相同的 evaluate 命令后追加 `--resume-dir "$WORK/outputs/pilot/appworld/qwen3.5-4B/base/standalone/<原目录名>"`，目录名取原作业 Attempt 日志中 logs/attempts 前的那一级。保留相同的题集、配置和 checkpoint。调参时可用 `--split official_dev`。实验定稿后才按需要分别使用 `--split test_normal` 和 `--split test_challenge`，模型目录取 checkpoint.json 的 inference_model_path。
+已有 R1 checkpoint 后，单独评估官方开发集。来源模式自动读取保存的配置和权重，不传训练 local。若需调整推理服务，显式提供精简的 `--local`。
+
+```bash
+bash scripts/appworld/run.sh evaluate --source-run "$RUN" --source-round 1 --split official_dev
+```
+
+结果在 `$RUN/standalone/round_001/official_dev/<eval_id>/`。中断后在原命令追加 `--resume-dir "$EVAL_DIR"`，EVAL_DIR 取原 Attempt 日志中 `logs/attempts` 前的完整路径。保留相同的来源、题集、配置和 checkpoint。定稿后按需分别使用 `--split test_normal` 和 `--split test_challenge`。
 
 ## 结果与恢复
 
 ```bash
-RUN="$WORK/outputs/pilot/appworld/qwen3.5-4B/ours"
+RUN=$(bash scripts/appworld/run.sh path "${args[@]}")
 cat "$RUN/state.json"
 ls "$RUN/logs/attempts"
 ```
@@ -139,11 +155,16 @@ ls "$RUN/logs/attempts"
 
 ```bash
 # 普通中断，包括反馈阶段
-bash scripts/appworld/run.sh run --method ours --resume
+bash scripts/appworld/run.sh run "${args[@]}" --resume
 # 仅用于 train 阶段且当前轮存在 Megatron 迭代记录和对应 rollout 数据游标
-bash scripts/appworld/run.sh run --method ours --resume --resume-training
-# 已完成的实验
-bash scripts/appworld/run.sh summarize --run-dir "$RUN"
+bash scripts/appworld/run.sh run "${args[@]}" --resume --resume-training
 ```
 
-若按阶段执行，先用 `teach --method ours`，再按 state.json 的阶段使用 `export-sft --run-dir "$RUN" --round 1` 或 `train --run-dir "$RUN" --round 1`。这些参数都交给 `bash scripts/appworld/run.sh`。更改模型、清单、窗口或训练参数时另起实验名。
+以下离线命令也可在登录节点执行，无需 Slurm 分配。完成的工作流会生成 summary.json。四张 CSV 每次根据原始记录重建。
+
+```bash
+bash scripts/appworld/run.sh summarize --run-dir "$RUN"
+bash scripts/appworld/run.sh collect --root "$WORK/outputs" --out "$WORK/results"
+```
+
+若按阶段执行，先用 `teach "${args[@]}"`，再按 state.json 的阶段使用 `export-sft --run-dir "$RUN" --round 1` 或 `train --run-dir "$RUN" --round 1`。这些参数都交给 `bash scripts/appworld/run.sh`。更改模型、清单、窗口或训练参数时另起实验名。

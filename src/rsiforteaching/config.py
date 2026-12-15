@@ -12,26 +12,66 @@ def merge(a, b):
     return result
 
 
-def load_config(path, method=None, local=None):
+def load_config(path, method=None, local=None, *, student=None, seed=None, condition=None, name=None,
+                checkpoint=None):
     path = Path(path).resolve()
     def load(file):
         return yaml.safe_load(file.read_text(encoding="utf-8"))
     spec = load(path)
     config = {}
+    default_student = selected_model = None
     for include in spec.pop("includes", []):
-        config = merge(config, load(path.parent / include))
+        file = (path.parent / include).resolve()
+        fragment = load(file)
+        if file.parent.name == "models":
+            default_student = fragment["student"]["variant"]
+            if student is not None:
+                models = {p.stem: p for p in file.parent.glob("*.yaml")}
+                if student not in models:
+                    raise ValueError(f"Unknown student variant: {student}")
+                fragment = load(models[student])
+                selected_model = fragment["student"]
+        config = merge(config, fragment)
     config = merge(config, spec)
     if local:
         config = merge(config, load(Path(local)))
-    config["method"] = method or config["method"]
+    for field in ("standalone", "resolved_source"):
+        if field in config:
+            raise ValueError(f"{field} is saved by the workflow, not an experiment override")
+    for key, value in dict(method=method, seed=seed, condition=condition, name=name).items():
+        if value is not None:
+            config[key] = value
+    if config.get("condition") is None:
+        config.pop("condition", None)
+    model = config["student"]
+    if student is not None:
+        if not selected_model or selected_model["variant"] != student:
+            raise ValueError(f"Expected a matching model include for {student}")
+        model.update(variant=student, model_args=selected_model["model_args"])
+    variant = model["variant"]
+    paths = config.pop("model_paths", None)
+    if checkpoint is not None:
+        directory = Path(os.path.expandvars(str(checkpoint))).resolve(strict=True)
+        if not directory.is_dir():
+            raise ValueError(f"Expected a checkpoint directory: {directory}")
+        weight = str(directory)
+    elif "student" in config.get("source", {}):
+        weight = None  # Resolve the pinned round only when opening a Run.
+    elif paths is not None or (default_student is not None and variant != default_student):
+        weight = (paths or {}).get(variant)
+        if not weight:
+            raise ValueError(f"Missing model_paths.{variant}")
+    else:
+        weight = model.get("model_path")
+    model["model_path"] = str((path.parent / os.path.expandvars(weight)).resolve()) if weight else None
     if config["method"] not in ("ours", "base", "expert_sft", "static_teaching"):
         raise ValueError("Unknown method")
     if config.get("teacher", {}).get("prompt_cache", "legacy") not in ("legacy", "ordered", "explicit"):
         raise ValueError("teacher.prompt_cache must be legacy, ordered or explicit")
     for key in ("assets", "output_root", "project"):
         config[key] = str((path.parent / os.path.expandvars(config[key])).resolve())
-    if seed := config.get("teacher", {}).get("seed_skills_dir"):
-        config["teacher"]["seed_skills_dir"] = str((path.parent / os.path.expandvars(seed)).resolve())
+    if skills := config.get("teacher", {}).get("seed_skills_dir"):
+        config["teacher"]["seed_skills_dir"] = str((path.parent / os.path.expandvars(skills)).resolve())
     for section in ("inference", "training"):
         executable = config.get(section, {}).get("python")
         if executable and executable.startswith(("./", "../")):
@@ -61,6 +101,22 @@ def student_environment(config):
 
 def run_dir(config):
     parts = [config["name"], config["benchmark"]["name"], config["student"]["variant"], config["method"]]
-    if any(not re.fullmatch(r"[\w.-]+", p) or p in (".", "..") for p in parts):
+    condition = config.get("condition")
+    if condition is not None:
+        if not isinstance(condition, str) or re.fullmatch(r"seed-\d+", condition):
+            raise ValueError("Invalid condition")
+        parts.append(condition)
+    if any(not isinstance(p, str) or not re.fullmatch(r"[\w.-]+", p) or p in (".", "..") for p in parts):
         raise ValueError("Invalid run name")
-    return Path(config["output_root"]).joinpath(*parts)
+    seed = config["seed"]
+    if type(seed) is not int or seed < 0:
+        raise ValueError("seed must be a non-negative integer")
+    return Path(config["output_root"]).joinpath(*parts, f"seed-{seed}")
+
+
+def check_ancestors(root, output_root):
+    for parent in root.parents:
+        if (parent / "state.json").exists():
+            raise ValueError(f"Run would be nested under {parent}. Choose another name or output_root.")
+        if parent == Path(output_root):
+            break

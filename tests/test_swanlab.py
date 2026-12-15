@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import yaml
 
+from rsiforteaching.attempts import attempt
 from rsiforteaching.cli import dispatch
 from rsiforteaching.config import load_config, run_dir
 from rsiforteaching.evaluation.metrics import summarize
@@ -27,7 +28,7 @@ class SwanLabTest(unittest.TestCase):
             self.assertEqual(summarize(root)["rounds"], [])
             self.assertEqual(list(root.iterdir()), [root / "state.json"])
 
-    def test_import_legacy_standalone_test(self):
+    def test_publish_workflow_test_only(self):
         config = load_config(Path(__file__).resolve().parents[1] / "configs/experiments/swebench-0.8B.yaml", "base")
         sdk = Mock()
         sdk.init.return_value.id, sdk.init.return_value.mode = "imported", "online"
@@ -68,13 +69,13 @@ class SwanLabTest(unittest.TestCase):
             evaluation("dev", 0)
             write(root / "rollouts/a/result.json", dict(round=1, phase="teaching", status="failed", teacher_version=0))
             write(root / "datasets/round_001/dataset.json", dict(round=1, samples=0, pool="round", path="", sources=[]))
-            with reporting(root, config) as reporter:
+            with attempt(root, config) as directory, reporting(root, config) as reporter:
                 reporter.publish(summarize(root))
                 base = {"student/dev_success_rate": 0, "student/dev_invalid": 0, "cost/student_dev_input_tokens": 3}
                 run.log.assert_called_once_with(base, step=0)
                 append(root / "memory/experiences.jsonl", dict(round=1, seq=1))
                 update(root, stage="test")
-                reporter.publish(summarize(root))
+                reporter.publish(summarize(root), round_no=1, include_test=False)
                 payload = run.log.call_args.args[0]
                 self.assertEqual(run.log.call_args.kwargs, {"step": 1})
                 self.assertEqual(payload["teacher/experiences"], 1)
@@ -83,10 +84,10 @@ class SwanLabTest(unittest.TestCase):
                             "behavior/student_fraction"):
                     self.assertNotIn(key, payload)
                 evaluation("test", 1)
-                append(root / "logs/teacher_calls.jsonl", dict(purpose="teaching", usage={"completion_tokens": 8}))
+                append(directory / "teacher_calls.jsonl",
+                       dict(round=1, purpose="teaching", usage={"completion_tokens": 8}))
                 update(root, stage="done")
-                reporter.publish(summarize(root))
-                reporter.publish(summarize(root))
+                reporter.publish(summarize(root), round_no=1, include_round=False)
                 run.log.assert_called_with({"student/test_success_rate": 0, "student/test_invalid": 0,
                                            "cost/student_test_input_tokens": 3, "total_cost/teacher_output_tokens": 8},
                                           step=1)
@@ -99,10 +100,11 @@ class SwanLabTest(unittest.TestCase):
             self.assertNotIn("excluded_instance_ids", metadata["benchmark_data"]["train_dev"])
             sdk.Settings.Terminal.assert_called_with(proxy_type="none")
             self.assertFalse(any(sdk.Settings.Probe.call_args.kwargs.values()))
-            self.assertEqual(read(root / "logs/swanlab.json")["id"], run.id)
+            self.assertEqual(read(directory / "swanlab.json")["id"], run.id)
             with self.assertRaisesRegex(ValueError, "fixture"):
-                with reporting(root, config):
+                with attempt(root, config) as second, reporting(root, config):
                     raise ValueError("fixture")
-            self.assertEqual(sdk.init.call_args.kwargs["id"], run.id)
-            self.assertEqual(sdk.init.call_args.kwargs["resume"], "allow")
-            run.finish.assert_called_with(state="crashed", error="fixture")
+            self.assertNotEqual(directory, second)
+            self.assertEqual(sdk.init.call_args.kwargs["config"]["attempt_id"], second.name)
+            self.assertEqual(sdk.init.call_args.kwargs["resume"], "never")
+            run.finish.assert_called_with(state="crashed", error="ValueError")

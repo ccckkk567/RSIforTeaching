@@ -1,5 +1,117 @@
 # 实验配置与 HPC 核对
 
+## 现行实验管理
+
+新实验从原始学生权重、当前 Seed Skills 和空 Memory 开始。正式结果重新跑。保留旧 Run 供历史查阅，不迁移、续跑、汇总或清理它们。开发使用 main，当前运行环境为 Orion。旧集群脚本可能仍拼四层路径或缺少新参数，恢复使用前需重新核对。
+
+### 入口与命名
+
+[ALFWorld](../configs/experiments/alfworld.yaml) 和 [AppWorld](../configs/experiments/appworld.yaml) 默认组名 `pilot`、Qwen3.5-4B、seed 42、原生 thinking、Azure `gpt-6.2-sol`，显式教学 reasoning 和前缀缓存。两个 Pilot 分别使用 64/32 和 12/6 题，运行一轮并关闭 Test。正式研究的规模和轮数另定。保留 Kimi 配置以及 `teacher.prompt_cache: legacy`。
+
+一次独立实验为一个 Run。每次启动形成一个 Attempt。`config.load_config` 按一级 includes、入口、显式 local、CLI 的顺序合并。`config.run_dir` 唯一决定目录，`run`、`teach`、`path` 共用参数。
+
+```text
+<output_root>/<name>/<benchmark.name>/<student.variant>/<method>/[<condition>/]seed-<seed>/
+```
+
+方法为 `base`、`expert_sft`、`static_teaching`、`ours`。组名和条件只作标签，不自动选择数据、权重或教法。条件可省略，不能用空串、路径分隔符或 `seed-数字`。seed 是非负整数，0 有效，传给 Slime 训练，不重新抽取固定划分，也不保证远程输出可复现。同一 Run 可用于多张研究表。改变科学设置并保留旧结果时应显式区分条件。
+
+在已有 `configs/local/alfworld.yaml` 或 `configs/local/appworld.yaml` 中按需合并以下字段，保留机器的解释器、容器、数据和资源设置。`$WORK` 应已导出，调度日志放在 `$WORK/logs`。
+
+```yaml
+output_root: $WORK/outputs
+model_paths:
+  qwen3.5-0.8B: $WORK/models/Qwen3.5-0.8B
+  qwen3.5-4B: $WORK/models/Qwen3.5-4B
+```
+
+`--student` 在原模型片段位置切换 variant 和 model_args，保留实验的 generation 与 thinking。只有选中的绝对权重路径进入配置。默认尺寸可继续使用单个 `student.model_path`。切换尺寸需要匹配的映射、指定的来源学生或外部评测 checkpoint。`path` 仅输出绝对路径，不创建 Run 或加载权重。
+
+```bash
+cd "$WORK/code/RSIforTeaching"
+args=(--student qwen3.5-4B --method ours --seed 42)
+RUN=$(bash scripts/appworld/run.sh path "${args[@]}")
+printf '%s\n' "$RUN"
+
+# ALFWorld 在已激活的控制侧环境中查询
+rsiforteaching path --config configs/experiments/alfworld.yaml \
+  --local configs/local/alfworld.yaml --student qwen3.5-0.8B --method expert_sft --seed 42
+```
+
+示例 AppWorld 路径是 `$WORK/outputs/pilot/appworld/qwen3.5-4B/ours/seed-42`。若从父目录到 output_root 的任一级已有 state.json，新建会停止。保留原件，改用干净输出根或在同一组参数中增加 `--name pilot-gpt` 并重查路径。只换 seed 或 condition 仍可能嵌套。
+
+### 启动与恢复
+
+在已分配的计算节点重新设置数组和 RUN。以下命令按场景选一条。`run` 和 `teach` 的新建与恢复必须使用相同的身份参数。`config.yaml` 保存有效设置，`state.json` 决定阶段与游标。同一 Run 只启动一个工作流进程。已存在状态时必须显式 `--resume`，无状态时不能续跑。
+
+```bash
+bash scripts/appworld/run.sh run "${args[@]}"
+bash scripts/appworld/run.sh run "${args[@]}" --resume
+bash scripts/appworld/run.sh run "${args[@]}" --resume --resume-training
+bash scripts/appworld/run.sh evaluate --source-run "$RUN" --source-round 1 --split official_dev
+```
+
+`--resume-training` 限当前 train 阶段已有可用训练迭代和对应数据游标。分阶段时，`teach` 从 baseline 或 teaching 开始，`export-sft` 和 `train` 用 `--run-dir "$RUN" --round 1` 读取已保存配置。AppWorld 脚本为普通启动、查询和手动评测补默认实验入口及缺省 local。显式传 `--config` 或 `--source-run` 时不补任何 YAML。
+
+### 复用学生或教师
+
+以下两个片段可分别合入完整实验入口。`run` 相对输出根或为绝对路径。只接受目录与保存身份相符的工作流。`source` 记录选择，`resolved_source` 记录实际路径、方法、轮次及 iteration 或版本。恢复时核对原选择并沿用已保存结果，不重新选择版本。
+
+```yaml
+name: motivation
+condition: after-expert-r1
+source:
+  student:
+    run: main/alfworld/qwen3.5-0.8B/expert_sft/seed-42
+    round: 1
+```
+
+学生 variant 必须相同。R0 为来源配置的实际起点。RN 读取 `checkpoints/round_NNN/checkpoint.json` 中的 `inference_model_path` 和 iteration，优先于基础权重，不按目录猜测最新模型。
+
+```yaml
+name: teacher-transfer
+method: static_teaching
+condition: from-0.8B
+source:
+  teacher:
+    run: main/alfworld/qwen3.5-0.8B/ours/seed-42
+    round: 3
+```
+
+教师可跨尺寸，须同环境。仅 `ours` 和 `static_teaching` 接受 Skills。显式 `teacher.seed_skills_dir` 与来源必须一致。只将指定 Skills 复制到目标 `harness_versions/v000/skills`，不导入 Memory、反馈游标、作答或训练状态。冻结重教用 `static_teaching`，本地始终为 v000，源版本单列。
+
+R0 教师取 v000。Ours 只在已进入下一轮或本轮进入 test/done 后发布轮末教师，按演化记录顺序取该轮最后一次 `student_learning` 的 `adopted` 或 `no_op` 的 `version_after`。例如 batch 更新到 v004 后轮末不改，R1 即 v004。R2 的变化不影响 R1。`versions_used` 统计有效教学轨迹实际用到的版本，反馈文件中的 `teacher_versions` 只反映 SFT 来源。缺失的快照在汇总中留空，明确请求时会报错。
+
+### 独立评测
+
+来源模式须同时传 `--source-run` 和 `--source-round`，支持 R0，不能同时传 `--config`、`--checkpoint` 或 `--student`。沿用来源保存的任务、预算、学生和评分配置。精简 `--local` 仅允许 `inference` 下的 python、tp、startup_timeout、bind_host、readiness 及 `student` 下的 api_url_env、api_key_env。结果在 `$RUN/standalone/round_NNN/<split>/<eval_id>/`。
+
+手动评测用 `evaluate --config ... --checkpoint ... --split dev`，可用 `--student` 选尺寸。结果在对应 base 路径下的 `standalone/external/<split>/<eval_id>/`。无需已有 Base Run，不为其创建状态，来源方法和轮次留空。两种模式均以 base 执行，无 Teacher，独立保存配置、状态、Attempt、轨迹和指标。父 Run 的 Dev、Memory 和反馈保持不变。
+
+AppWorld 中断后用原命令附加 `--resume-dir "$EVAL_DIR"`，指向完整 eval_id 目录。以有效 metrics.json 判定成绩。`dev` 为 train_feedback，`official_dev` 单列，`test` 是 test_normal 的别名，`test_challenge` 单列。测试仅导出聚合指标，不参与反馈。其他环境仅支持 dev 和 test。
+
+### 离线汇总
+
+```bash
+bash scripts/appworld/run.sh summarize --run-dir "$RUN"
+bash scripts/appworld/run.sh collect --root "$WORK/outputs" --out "$WORK/results"
+```
+
+两条命令可在登录节点执行。也可直接用 `rsiforteaching summarize` 和 `rsiforteaching collect`。只在显式汇总 stage 为 done 的工作流时写入可重建的 `summary.json`。`collect` 离线查找标准 seed 叶子及其 standalone，默认将以下四张表重建到输出根同级 results 目录。解析失败打印路径与原因，继续处理其他实验。保留原始日志、模型和其他文件。
+
+| 文件 | 每行及统计口径 |
+| --- | --- |
+| runs.csv | 每个工作流一行。run_id 为相对输出根的完整 POSIX 路径。包含身份、教师、thinking、来源、进度、最新 workflow Attempt 与 job_id。忽略手动上报和空目录。 |
+| rounds.csv | 含 R0。`dev_delta_pp` 为相邻同口径 Dev 成功率差乘 100。专家响应、采纳动作、导出 SFT 样本分别统计。记录教师版本、HF 路径与 checkpoint 中的训练秒数。 |
+| evaluations.csv | 每次有效评测一行。独立评测保留 eval_id 和真实来源，外部评测以自身相对路径标识。success_rate 为 0–1，TGC 和 SGC 为百分数。独立评测不进入轮次增益。 |
+| costs.csv | 按 Run、轮次、purpose、教学 phase、provider、deployment 和 cache_mode 分组。只读 `logs/attempts/*/teacher_calls.jsonl`，Pre、Post 和已记录重试逐条计数。usage_calls 为输入与输出齐全的调用数，各字段的 _calls 为已知值个数。缺失量留空，真实零保留。缓存读写不再加到输入量，不估算命中率或金额。 |
+
+不自动选择最优轮次或跨 seed 求平均。
+
+## 历史研究设置
+
+下文保留旧协议与配置示例供查阅。新运行的路径与恢复约定以上文为准。
+
 [V2 Pilot 提交说明](helios-pilot-v2.md)列出两个新配置和每模型 4 × 5 小时的独立作业链。Dev0 和 Dev1 使用同一份 Dev32。Test 未运行。
 
 | 方法 | 教学阶段 | SFT | Teacher 跨任务学习 |
@@ -68,7 +180,7 @@ PY
 
 ## 按轮汇总与 SwanLab
 
-`rsiforteaching summarize --run-dir "$RUN"` 读取已有 run 文件并输出 JSON。可传多个目录。原有顶层统计继续保留，`rounds` 按实际出现的轮次升序排列。复制回本地的 run 也能读取，数据集及模型元数据中的 HPC 路径仅供溯源。
+`rsiforteaching summarize --run-dir "$RUN"` 读取已有 run 文件并输出 JSON。可传多个目录。原有顶层统计继续保留，`rounds` 按实际出现的轮次升序排列。目录须与保存的配置一致。
 
 | 每轮字段 | 口径 |
 |---|---|
@@ -76,9 +188,9 @@ PY
 | `teaching` | 教学 passed 除以全部教学 END 结果，分母含无效结果。demonstrations 单独按成功索引中的 rollout ID 去重。 |
 | `behavior` | 全部教学任务中，有 accepted 且无 issue 的 decision 每步计一次。student、teacher_act、revise 共用三类响应总数作分母，分母为空时占比为 null。expert 单列。 |
 | `teacher_evolution` | experiences 来自 Memory，每份演化文件计一次。adopted 表示更新获采用。versions_used 记录每个非空 Teacher 版本实际绑定的教学任务数。具体改动见 evolution 文件和 harness_versions 下的 Skills。 |
-| `data`、`training`、`usage` | dataset 提供样本数、pool 和入选轨迹数，累计池可含以前的示范。checkpoint 提供训练秒数和 iteration。Student 的教学、dev、test 用量分开，包含被拒绝的 proposal。Teacher 的 pre/post、expert、两类 reflection 和全部 evolution attempts 按各自记录计入。 |
+| `data`、`training`、`usage` | dataset 提供样本数、pool 和入选轨迹数，累计池可含以前的示范。checkpoint 提供训练秒数和 iteration。Student 的教学、dev、test 用量分开，包含被拒绝的 proposal。Teacher 只按 Attempt 内的调用日志计数。 |
 
-`supervised_target_tokens` 为 null，留待后续按训练 mask 离线统计。输入和输出 token 仅累加已知值，缺失字段的调用数见 `missing_token_usage_calls`。整个 run 的 Teacher 用量来自全局调用日志，每轮用量来自能归属到该轮的 Reply。两个视图有重叠，中断时全局日志还可能多出未写入轮次文件的调用。成本仅覆盖已记录的用量。训练秒数取自 checkpoint。
+`supervised_target_tokens` 为 null，留待后续按训练 mask 离线统计。输入和输出 token 仅累加已知值，缺失字段的调用数见 `missing_token_usage_calls`。整个 Run 和每轮的教师用量均按 Attempt 调用日志统计，两个视图不能相加。成本仅覆盖已记录的用量。训练秒数取自 checkpoint。
 
 ### 在 HPC 启用上报
 
@@ -107,4 +219,4 @@ SwanLab 以 round 为 step，baseline dev 为 step 0。完成教学轮次后发�
 
 教学恢复先按完成编号补齐本轮已生成的 Reflection，再处理冻结的 Evolution 区间、版本和消费位置，最后激活 Student 并继续未完成任务。已有有效结果和 checkpoint 继续复用；缺少有效评分的任务重跑整个 trial。基础设施失败保留诊断记录。未完成更新留下无法解释的 Skills 或 Memory 时，流程会报告矛盾并保留现场。
 
-每个启用 SwanLab 的 attempt 单独初始化，云端 ID 和 SDK 文件保存在该次日志目录。工作流仅发布本次完成的轮次或 Test，使用实验的实际轮次作为 step。显式运行 `summarize --swanlab` 可以在新的云 run 展示已完成的历史。普通 `summarize` 离线读取科研文件以及所有 attempt 的 Teacher 调用日志，也能读取旧的全局调用日志。两类用量各自统计。
+每个启用 SwanLab 的 attempt 单独初始化，云端 ID 和 SDK 文件保存在该次日志目录。工作流仅发布本次完成的轮次或 Test，使用实验的实际轮次作为 step。显式运行 `summarize --swanlab` 可以在新的云 run 展示已完成的历史。普通 `summarize` 离线读取科研文件以及所有 attempt 的 Teacher 调用日志，忽略根目录旧调用日志。

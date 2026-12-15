@@ -28,7 +28,7 @@ class HeliosSubmissionTest(unittest.TestCase):
             cmd = [sys.executable, SCRIPTS / "job-config.py", "run", "--config",
                    repo / "configs/experiments/swebench-0.8B.yaml", "--local", local, "--method", "ours"]
             ok = subprocess.run(cmd, check=True, env=env, capture_output=True, text=True)
-            self.assertEqual(Path(ok.stdout.splitlines()[0]), group / "outputs/helios/v1-ctx1/swebench-verified/qwen3.5-0.8B/ours")
+            self.assertEqual(Path(ok.stdout.splitlines()[0]), group / "outputs/helios/v1-ctx1/swebench-verified/qwen3.5-0.8B/ours/seed-42")
             too_small = subprocess.run(cmd, env={**env, "RSI_GPU_COUNT": "1"}, capture_output=True, text=True)
             self.assertNotEqual(too_small.returncode, 0)
             self.assertIn("GPU count", too_small.stderr)

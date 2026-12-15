@@ -9,41 +9,92 @@ from uuid import uuid4
 import yaml
 
 from rsiforteaching.attempts import attempt
-from rsiforteaching.config import load_config, run_dir
-from rsiforteaching.evaluation.metrics import summarize
+from rsiforteaching.config import check_ancestors, load_config, merge, run_dir
+from rsiforteaching.evaluation.collect import collect, workflow_summary
+from rsiforteaching.evaluation.metrics import saved_score
 from rsiforteaching.integrations.service import StudentService
 from rsiforteaching.integrations.swanlab import reporting
 from rsiforteaching.state import read
 from rsiforteaching.student.harness import require_training_thinking
-from rsiforteaching.workflows.experiment import evaluate_student, initialize, open_run, run_experiment, scientific_config
+from rsiforteaching.workflows.experiment import evaluate_student, initialize, open_run, run_experiment
+from rsiforteaching.workflows.sources import student_at, workflow_config
+
+
+def evaluation_config(args):
+    if args.source_run is None and args.source_round is None:
+        if not args.config or not args.checkpoint:
+            raise ValueError("External evaluation requires --config and --checkpoint")
+        config = load_config(args.config, "base", args.local, student=args.student, checkpoint=args.checkpoint)
+        config.pop("source", None)
+        return config
+    if not args.source_run or args.source_round is None or args.config or args.checkpoint or args.student is not None:
+        raise ValueError("Use --source-run and --source-round together without --config, --checkpoint or --student")
+    origin = Path(args.source_run).resolve()
+    config = workflow_config(origin)
+    n = args.source_round
+    if n > read(origin / "state.json")["round"]:
+        raise ValueError(f"{origin} R{n}: future round")
+    info = student_at(origin, config, n)
+    if args.local:
+        overlay = yaml.safe_load(Path(args.local).read_text(encoding="utf8")) or {}
+        allowed = {"inference": {"python", "tp", "startup_timeout", "bind_host", "readiness"},
+                   "student": {"api_url_env", "api_key_env"}}
+        for section, fields in overlay.items():
+            if section not in allowed or not isinstance(fields, dict):
+                raise ValueError(f"Invalid evaluation override: {section}")
+            for field in fields:
+                if field not in allowed[section]:
+                    raise ValueError(f"Invalid evaluation override: {section}.{field}")
+        config = merge(config, overlay)
+    config["standalone"] = dict(source_run=str(origin), source_method=config["method"], source_round=n,
+                                split=args.split, **info)
+    config["method"] = "base"
+    config["student"]["model_path"] = info["checkpoint"]
+    return config
 
 
 def evaluation_root(config, split, resume_dir):
-    parent = run_dir(config) / "standalone"
+    meta = config.setdefault("standalone", dict(source_run=None, source_method=None, source_round=None,
+                                                checkpoint=config["student"]["model_path"], split=split))
+    if meta["split"] != split or config["method"] != "base":
+        raise ValueError("Inconsistent standalone split or method")
+    if meta["source_run"]:
+        owner = Path(meta["source_run"])
+        group = f"round_{meta['source_round']:03}"
+    else:
+        owner = run_dir(config)
+        check_ancestors(owner, config["output_root"])
+        if (owner / "state.json").exists():
+            workflow_config(owner)
+        group = "external"
+    parent = owner / "standalone" / group / split
     appworld = config["benchmark"].get("runner") == "appworld"
-    if appworld:
-        config["standalone_split"] = split
     if not resume_dir:
         root = parent / uuid4().hex
+        meta["eval_id"] = root.name
         initialize(root, config)
         return root
     root = Path(resume_dir).resolve(strict=True)
     if not appworld or root.parent != parent.resolve():
-        raise ValueError("--resume-dir requires an AppWorld base/standalone run")
+        raise ValueError("--resume-dir requires the same AppWorld standalone owner and split")
+    meta["eval_id"] = root.name
     saved = yaml.safe_load((root / "config.yaml").read_text(encoding="utf8"))
-    if scientific_config(saved) != scientific_config(config) or read(root / "state.json")["student"] != config["student"]["model_path"]:
+    state = read(root / "state.json")
+    if saved != config or state["method"] != "base" or state["student"] != config["student"]["model_path"]:
         raise ValueError("Resume with the same evaluation split, checkpoint and configuration")
     return root
 
 
 async def dispatch(args):
+    if args.command == "collect":
+        return collect(args.root, args.out)
     if args.command == "summarize":
         summaries = []
         for directory in args.run_dir:
             root = Path(directory).resolve()
-            summary = summarize(root)
+            config = workflow_config(root)
+            summary = workflow_summary(root, config)
             if args.swanlab:
-                config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
                 config["tracking"] = {**config.get("tracking", {}), "mode": "online"}
                 with redirect_stdout(sys.stderr), attempt(root, config, "summary"), reporting(root, config) as reporter:
                     if reporter:
@@ -52,29 +103,36 @@ async def dispatch(args):
         return summaries
     if args.command in ("train", "export-sft"):
         root = Path(args.run_dir).resolve()
-        config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+        config = workflow_config(root)
         require_training_thinking(config["student"])
         state = read(root / "state.json")
         stage = "train" if args.command == "train" else "export"
         if state["stage"] != stage or state["round"] != args.round:
             raise ValueError(f"Requested {stage} round {args.round}; state is {state['stage']} round {state['round']}")
         return await run_experiment(root, config, stage, getattr(args, "resume_training", False))
-    config = load_config(args.config, getattr(args, "method", None), args.local)
     if args.command == "evaluate":
+        config = evaluation_config(args)
         if args.split not in ("dev", "test") and config["benchmark"].get("runner") != "appworld":
             raise ValueError(f"{args.split} is only available for AppWorld")
-        config["method"], config["student"]["model_path"] = "base", str(Path(args.checkpoint).resolve(strict=True))
         root = evaluation_root(config, args.split, getattr(args, "resume_dir", None))
         with attempt(root, config, "evaluate"):
-            service = StudentService(root, config)
-            try:
-                await service.activate(config["student"]["model_path"])
-                result = await evaluate_student(root, config, args.split, 0, service.active)
-                if config["benchmark"].get("runner") == "appworld" and args.split.startswith("test"):
-                    result = {k: v for k, v in result.items() if k != "tasks"}
-                return {"run": str(root), **result}
-            finally:
-                await service.stop()
+            path = root / "evaluations" / args.split / f"{args.split}-round-000" / "metrics.json"
+            if path.is_file():
+                result = saved_score(path, args.split, 0, config["student"]["model_path"])
+            else:
+                service = StudentService(root, config)
+                try:
+                    await service.activate(config["student"]["model_path"])
+                    result = await evaluate_student(root, config, args.split, 0, service.active)
+                finally:
+                    await service.stop()
+            if args.split.startswith("test"):
+                result = {k: v for k, v in result.items() if k != "tasks"}
+            return {"run": str(root), **result, **config["standalone"]}
+    config = load_config(args.config, args.method, args.local, student=args.student, name=args.name,
+                         seed=args.seed, condition=args.condition)
+    if args.command == "path":
+        return str(run_dir(config))
     if args.command == "teach" and config["method"] == "base":
         raise ValueError("base has no teaching stage")
     if args.resume_training and not args.resume:
@@ -90,16 +148,24 @@ async def dispatch(args):
 def main():
     parser = argparse.ArgumentParser(prog="rsiforteaching")
     subs = parser.add_subparsers(dest="command", required=True)
-    for name in ("run", "teach", "evaluate"):
+    for name in ("run", "teach", "path", "evaluate"):
         sub = subs.add_parser(name)
-        sub.add_argument("--config", required=True)
+        sub.add_argument("--config", required=name != "evaluate")
         sub.add_argument("--local", help="Machine-specific YAML overrides")
+        sub.add_argument("--student")
         if name == "evaluate":
-            sub.add_argument("--checkpoint", required=True)
+            sub.add_argument("--checkpoint")
+            sub.add_argument("--source-run")
+            sub.add_argument("--source-round", type=int)
             sub.add_argument("--resume-dir", help="Continue an interrupted standalone AppWorld evaluation")
             sub.add_argument("--split", choices=("dev", "test", "official_dev", "test_normal", "test_challenge"), required=True)
         else:
             sub.add_argument("--method", choices=("ours", "base", "expert_sft", "static_teaching"))
+            sub.add_argument("--seed", type=int)
+            sub.add_argument("--name")
+            sub.add_argument("--condition")
+            if name == "path":
+                continue
             sub.add_argument("--resume", action="store_true")
             sub.add_argument("--resume-training", action="store_true", help="Restore the active round's training checkpoint")
     for name in ("export-sft", "train"):
@@ -111,8 +177,12 @@ def main():
     sub = subs.add_parser("summarize")
     sub.add_argument("--run-dir", nargs="+", required=True)
     sub.add_argument("--swanlab", action="store_true", help="Publish completed results online")
+    sub = subs.add_parser("collect")
+    sub.add_argument("--root", required=True)
+    sub.add_argument("--out")
     args = parser.parse_args()
-    print(json.dumps(asyncio.run(dispatch(args)), ensure_ascii=False, indent=2))
+    result = asyncio.run(dispatch(args))
+    print(result if args.command == "path" else json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

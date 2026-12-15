@@ -6,6 +6,6 @@ includes:
   - alfworld-pilot.yaml
   - ../teachers/azure-gpt.yaml
 
-name: alfworld-gpt-explicit-reasoning-v1
+name: pilot
 student:
   enable_thinking: true
