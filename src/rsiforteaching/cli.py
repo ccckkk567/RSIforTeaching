@@ -10,13 +10,14 @@ import yaml
 
 from rsiforteaching.attempts import attempt
 from rsiforteaching.config import check_ancestors, load_config, merge, run_dir
+from rsiforteaching.data.expert import collect_expert, expert_root
 from rsiforteaching.evaluation.collect import collect, workflow_summary
 from rsiforteaching.evaluation.metrics import saved_score
 from rsiforteaching.integrations.service import StudentService
 from rsiforteaching.integrations.swanlab import reporting
 from rsiforteaching.state import read
 from rsiforteaching.student.harness import require_training_thinking
-from rsiforteaching.workflows.experiment import evaluate_student, initialize, open_run, run_experiment
+from rsiforteaching.workflows.experiment import evaluate_student, initialize, job_runner, open_run, run_experiment
 from rsiforteaching.workflows.sources import student_at, workflow_config
 
 
@@ -112,8 +113,8 @@ async def dispatch(args):
         return await run_experiment(root, config, stage, getattr(args, "resume_training", False))
     if args.command == "evaluate":
         config = evaluation_config(args)
-        if args.split not in ("dev", "test") and config["benchmark"].get("runner") != "appworld":
-            raise ValueError(f"{args.split} is only available for AppWorld")
+        if not config["benchmark"]["splits"].get(args.split):
+            raise ValueError(f"Missing configured split: {args.split}")
         root = evaluation_root(config, args.split, getattr(args, "resume_dir", None))
         with attempt(root, config, "evaluate"):
             path = root / "evaluations" / args.split / f"{args.split}-round-000" / "metrics.json"
@@ -131,6 +132,18 @@ async def dispatch(args):
             return {"run": str(root), **result, **config["standalone"]}
     config = load_config(args.config, args.method, args.local, student=args.student, name=args.name,
                          seed=args.seed, condition=args.condition)
+    if args.command == "collect-expert":
+        return await collect_expert(config, args.round, job_runner(config))
+    if args.shared_r0:
+        if config["method"] == "base" or not config["evaluation"].get("independent_dev"):
+            raise ValueError("--shared-r0 requires a dual-evaluation training Run")
+        config["evaluation"]["shared_r0_run"] = str(Path(args.shared_r0).resolve())
+    if args.expert_root:
+        if config["method"] != "expert_sft":
+            raise ValueError("--expert-root requires expert_sft")
+        config["training"]["expert_root"] = str(Path(args.expert_root).resolve())
+    if args.command == "expert-path":
+        return str(expert_root(config))
     if args.command == "path":
         return str(run_dir(config))
     if args.command == "teach" and config["method"] == "base":
@@ -148,7 +161,7 @@ async def dispatch(args):
 def main():
     parser = argparse.ArgumentParser(prog="rsiforteaching")
     subs = parser.add_subparsers(dest="command", required=True)
-    for name in ("run", "teach", "path", "evaluate"):
+    for name in ("run", "teach", "path", "evaluate", "collect-expert", "expert-path"):
         sub = subs.add_parser(name)
         sub.add_argument("--config", required=name != "evaluate")
         sub.add_argument("--local", help="Machine-specific YAML overrides")
@@ -164,7 +177,13 @@ def main():
             sub.add_argument("--seed", type=int)
             sub.add_argument("--name")
             sub.add_argument("--condition")
-            if name == "path":
+            if name == "collect-expert":
+                sub.set_defaults(method="expert_sft")
+                sub.add_argument("--round", type=int, required=True)
+                continue
+            sub.add_argument("--shared-r0")
+            sub.add_argument("--expert-root")
+            if name in ("path", "expert-path"):
                 continue
             sub.add_argument("--resume", action="store_true")
             sub.add_argument("--resume-training", action="store_true", help="Restore the active round's training checkpoint")
@@ -182,7 +201,7 @@ def main():
     sub.add_argument("--out")
     args = parser.parse_args()
     result = asyncio.run(dispatch(args))
-    print(result if args.command == "path" else json.dumps(result, ensure_ascii=False, indent=2))
+    print(result if args.command in ("path", "expert-path") else json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

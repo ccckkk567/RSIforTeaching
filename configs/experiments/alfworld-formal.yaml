@@ -1,0 +1,39 @@
+includes:
+  - defaults.yaml
+  - ../models/qwen3.5-4B.yaml
+  - ../benchmarks/alfworld.yaml
+  - ../training/full-sft.yaml
+  - ../teachers/azure-gpt.yaml
+
+name: main
+assets: ../../harnesses/alfworld
+output_root: "$WORK/outputs/rsi-v1.2"
+method: ours
+seed: 42
+rounds: 3
+student:
+  enable_thinking: true
+  preserve_history_cot: false
+  context_length: 65536
+  generation: {max_tokens: 4096, temperature: 1.0, top_p: 0.95, top_k: 20, presence_penalty: 1.5}
+teacher:
+  sampling: {max_tokens: 16384}
+  stages:
+    student_learning: {effort: high, max_tokens: 32768}
+    evolution: {effort: high, max_tokens: 32768}
+training: {pool: round, epochs: 2, batch: 32, save_interval: epoch, sequence_length: 65536, lr: 0.00001, bf16: true}
+interaction: {format_corrections: 0}
+teaching: {max_steps: 50, concurrency: 4, round_shuffle_seed: 42}
+evaluation: {max_steps: 50, concurrency: 4, run_test: true, independent_dev: true}
+learning: {batch: 8, reflection_concurrency: 2, dev_feedback_case_limit: 8, dev_feedback_max_chars: 150000}
+benchmark:
+  data:
+    protocol: alfworld-formal
+    counts: {train: 128, dev: 96, official_dev: 140, test: 134}
+    prefixes: {train: train, dev: train, official_dev: valid_seen, test: valid_unseen}
+    sources: {train: train_teaching, dev: train_feedback, official_dev: valid_seen, test: valid_unseen}
+  splits:
+    train: "$WORK/data/rsiforteaching/v1.2/alfworld/train.txt"
+    dev: "$WORK/data/rsiforteaching/v1.2/alfworld/feedback.txt"
+    official_dev: "$WORK/data/rsiforteaching/v1.2/alfworld/official_dev.txt"
+    test: "$WORK/data/rsiforteaching/v1.2/alfworld/test.txt"

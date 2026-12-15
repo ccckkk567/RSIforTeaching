@@ -1,0 +1,72 @@
+"""Shared expert collections have no StudentService or training state."""
+from pathlib import Path
+
+import yaml
+
+from rsiforteaching.attempts import attempt
+from rsiforteaching.data.manifests import manifest_tasks, task_order
+from rsiforteaching.data.trajectory import steps
+from rsiforteaching.integrations.teacher_provider import teacher_session
+from rsiforteaching.state import read, rows, update, write
+
+
+def expert_root(config):
+    return Path(config["output_root"]) / "_expert" / config["benchmark"]["name"] / f"seed-{config['seed']}"
+
+
+def ordered_tasks(config, n):
+    return task_order(manifest_tasks(config["benchmark"], "teaching"), config, "teaching", n)
+
+
+@teacher_session()
+async def collect_expert(config, n, runner):
+    if (config["method"] != "expert_sft" or config["student"]["variant"] != "qwen3.5-4B"
+            or not 1 <= n <= config["rounds"] or not config["student"].get("model_path")):
+        raise ValueError("Expert collection requires a valid round and the 4B reference tokenizer")
+    root = expert_root(config) / f"round_{n:03}"
+    root.mkdir(parents=True, exist_ok=True)
+    order = ordered_tasks(config, n)
+    spec = root / "config.yaml"
+    if spec.exists():
+        if yaml.safe_load(spec.read_text(encoding="utf8")) != config:
+            raise ValueError(f"Changed collection configuration: {root}")
+    else:
+        spec.write_text(yaml.safe_dump(config), encoding="utf8")
+    if not (root / "state.json").exists():
+        write(root / "state.json", dict(round=n, stage="teaching", student=config["student"]["model_path"]))
+    with attempt(root, config, "collection"):
+        reports = await runner(root, config, "teaching", n)
+        if [r["task"] for r in reports] != order:
+            raise ValueError("Incomplete expert collection")
+        successes = [r["id"] for r in reports if r["task_success"]]
+        actions = sum(1 for r in reports for event in steps(Path(r["directory"]))
+                      if event["accepted"] and not event.get("issue"))
+        summary = dict(benchmark=config["benchmark"]["name"], seed=config["seed"], round=n,
+                       data_source="train_teaching", tokenizer_source=config["student"]["model_path"],
+                       tasks=order, results=[r["id"] for r in reports], successes=successes,
+                       total=len(order), passed=len(successes), expert_responses=actions)
+        update(root, stage="done")
+        write(root / "collection.json", summary)
+    return dict(directory=str(root), total=len(order), passed=len(successes))
+
+
+def expert_data(config, n):
+    root = Path(config["training"]["expert_root"]) / f"round_{n:03}"
+    info = read(root / "collection.json")
+    order = ordered_tasks(config, n)
+    if (info["benchmark"], info["seed"], info["round"], info["tasks"]) != (
+            config["benchmark"]["name"], config["seed"], n, order):
+        raise ValueError(f"Incompatible expert collection: {root}")
+    indexed = {r["id"]: r for r in rows(root / "demonstrations/index.jsonl")}
+    if set(indexed) != set(info["successes"]) or len(set(info["results"])) != len(order):
+        raise ValueError(f"Invalid expert index: {root}")
+    selected = []
+    for task, uid in zip(order, info["results"], strict=True):
+        if uid in indexed:
+            entry = indexed[uid]
+            if entry["task"] != task or entry["round"] != n or Path(entry["directory"]) != root / "rollouts" / uid:
+                raise ValueError(f"Invalid expert demonstration: {uid}")
+            selected.append(entry)
+    if [r["id"] for r in selected] != info["successes"]:
+        raise ValueError("Expert demonstrations do not match the collected order")
+    return info, selected

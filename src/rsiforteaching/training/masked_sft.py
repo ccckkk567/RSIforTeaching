@@ -1,6 +1,8 @@
 """Full-vocabulary SFT on supervised positions of a single packed GPU batch."""
 
 import inspect
+import math
+from pathlib import Path
 import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -32,6 +34,10 @@ class _Step:
     index: int
     batches: list[_Microbatch] = field(default_factory=list)
     decoder: DecoderDiagnostics | None = None
+    accounting: bool = False
+    samples: int = 0
+    tokens: int = 0
+    nll: torch.Tensor | None = None
 
 
 # The supported single-rank schedule computes each forward and its loss together.
@@ -155,7 +161,38 @@ def token_log_probs(*, hidden_states, output_layer, output_weight, loss_mask, in
     parts = [checkpoint(project, chunk, labels, use_reentrant=False)
              for chunk, labels in zip(rows.split(chunk_size), targets.split(chunk_size), strict=True)]
     values = torch.cat(parts)
+    if step is not None and step.accounting:
+        # Count the actual aligned loss_mask after excluding sequence boundaries.
+        step.tokens += positions.numel()
+        nll = -values.detach().sum()
+        step.nll = nll if step.nll is None else step.nll + nll
     return values.new_zeros(length).index_copy(0, positions, values).view(1, length, 1)
+
+
+def account_update(optimizer, step, directory):
+    """Slime calls zero_grad after the optional optimizer.step, even on a skipped update."""
+    from rsiforteaching.state import append
+
+    step.accounting = True
+    original_step, original_zero = optimizer.step, optimizer.zero_grad
+    updated = False
+
+    def update(*args, **kwargs):
+        nonlocal updated
+        result = original_step(*args, **kwargs)
+        updated = bool(result[0])
+        return result
+
+    def finish(*args, **kwargs):
+        optimizer.step, optimizer.zero_grad = original_step, original_zero
+        result = original_zero(*args, **kwargs)
+        nll = step.nll.item() if step.nll is not None else None
+        append(directory / "consumption.jsonl", dict(
+            rollout=step.rollout, step=step.index, updated=updated, samples=step.samples,
+            tokens=step.tokens, nll=nll if nll is not None and math.isfinite(nll) else None))
+        return result
+
+    optimizer.step, optimizer.zero_grad = update, finish
 
 
 def install(args, rollout_id, step_id, model, optimizer, opt_param_scheduler):
@@ -169,6 +206,8 @@ def install(args, rollout_id, step_id, model, optimizer, opt_param_scheduler):
     if not isinstance(gpt, GPTModel):
         raise TypeError("Expected a Megatron GPTModel inside the training wrappers")
     _start_step(gpt, rollout_id, step_id)
+    if getattr(args, "save", None) and (Path(args.save).parent / "epoch_plan.json").exists():
+        account_update(optimizer, _step.get(), Path(args.save).parent)
     if hasattr(gpt, "_rsi_masked_sft_hook"):
         return
     config = gpt.config
@@ -227,6 +266,7 @@ def loss(args, batch, token_log_probs, sum_of_sample_mean):
     step = _step.get()
     if step is not None and step.batches:
         record = step.batches[-1]
+        step.samples += len(batch["total_lengths"])
         if record.packed is not None:
             record.packed.lengths = tuple(batch["total_lengths"])
         flag = torch.isfinite(result.detach())

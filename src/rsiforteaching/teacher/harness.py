@@ -1,4 +1,5 @@
 import json
+import time
 from copy import deepcopy
 from pathlib import Path
 
@@ -66,23 +67,30 @@ class Teacher:
             path = Path(self.config["project"]) / "harnesses/teacher/seed/prompts" / name
         return path.read_text(encoding="utf-8")
 
-    async def call(self, purpose, messages, tools=(), *, pending_log=None, phase=None, **options):
+    async def call(self, purpose, messages, tools=(), *, pending_log=None, phase=None, kind=None, **options):
         config = self.config["teacher"]
         if purpose == "evolution":
             sampling = config["sampling"]
             budget = config.get("evolution_max_tokens", sampling["max_tokens"])
             config = {**config, "sampling": {**sampling, "max_tokens": budget}}
+        stage = kind or (phase if purpose == "teaching" else purpose)
+        override = config.get("stages", {}).get(stage)
+        if override:
+            config = {**config, "sampling": {**config["sampling"], "max_tokens": override["max_tokens"]},
+                      "reasoning": {**config["reasoning"], "effort": override["effort"]}}
         directory = current_attempt.get()
-        log = {"purpose": purpose, "version": self.view["version"], "time": utc_now(),
+        log = {"stage": stage, "reasoning_effort": config.get("reasoning", {}).get("effort"),
+               "purpose": purpose, "version": self.view["version"], "time": utc_now(),
                "attempt_id": directory.name, "round": self.round, "source_id": self.source_id,
                "provider": config.get("provider", "tinker"), "deployment": config["model"],
                "max_tokens": config["sampling"]["max_tokens"], "usage": {}}
-        if purpose == "teaching":
+        if phase:
             log["phase"] = phase
         if log["provider"] == "azure_responses":
             log["cache_mode"] = "explicit" if options.get("cache_cuts") is not None else "implicit"
         else:
             log["cache_mode"] = "provider_default"
+        start = time.monotonic()
         try:
             reply = await generate(config, messages, tools, **options)
             if purpose == "expert" and self.explicit and not reply.issue:
@@ -96,6 +104,7 @@ class Teacher:
             log["issue"] = str(error)
             raise
         finally:
+            log["usage"].setdefault("seconds", time.monotonic() - start)
             if pending_log is not None:
                 pending_log.update(log)
             else:
@@ -153,8 +162,9 @@ class Teacher:
                           f"final={prompt.length} input_limit={context-output} lossy={budget['lossy']}", flush=True)
                 return prompt
             options["adapt_prompt"] = adapt
-        phase = data["phase"] if purpose == "teaching" else None
-        reply = await self.call(purpose, messages(payload), pending_log=pending_log, phase=phase, **options)
+        phase = data.get("phase") or data.get("trigger") or data.get("kind")
+        reply = await self.call(purpose, messages(payload), pending_log=pending_log, phase=phase,
+                                kind=data.get("kind") if purpose == "reflection" else None, **options)
         record.update(reply.model_dump())
         budget = record.get("input_budget", {})
         if reply.issue_kind == "context_limit" and budget.get("mode") == "unfit":

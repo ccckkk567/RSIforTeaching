@@ -1,0 +1,129 @@
+"""Offline checks of shared inputs and epoch publication. No model or service."""
+import random
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
+
+from rsiforteaching.config import load_config, run_dir
+from rsiforteaching.data.dataset import export_sft_dataset
+from rsiforteaching.data.expert import collect_expert, expert_root
+from rsiforteaching.data.manifests import task_order
+from rsiforteaching.data.records import Response, Selection
+from rsiforteaching.data.trajectory import Trajectory
+from rsiforteaching.evaluation.collect import collect
+from rsiforteaching.integrations.slime import epoch_results
+from rsiforteaching.state import append, read, rows, update, write
+from rsiforteaching.student.harness import build_request
+from rsiforteaching.workflows.experiment import _run_stages, initialize
+
+
+class Formal(IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.tasks = ["a_1", "a_2", "a_3"]
+        self.config = load_config(Path(__file__).resolve().parents[1] / "configs/experiments/appworld-formal.yaml")
+        self.config["output_root"] = str(self.root)
+        self.config["student"]["model_path"] = str(self.root / "4B")
+        bench = self.config["benchmark"]
+        for split in ("train", "dev", "official_dev"):
+            path = self.root / split
+            path.write_text("\n".join(self.tasks), encoding="utf8")
+            bench["splits"][split] = str(path)
+            bench["data"]["counts"][split] = 3
+
+    def test_order(self):
+        tasks = list(range(128))
+        for n in (1, 2, 3):
+            expected = tasks.copy()
+            random.Random(41 + n).shuffle(expected)
+            self.assertEqual(task_order(tasks, self.config, "teaching", n), expected)
+            self.assertEqual(task_order(tasks, self.config, "dev", n), tasks)
+        self.assertEqual(task_order(tasks, {"teaching": {}}, "teaching", 1), tasks)
+
+    async def test_partial_shared_r0(self):
+        cfg = self.config
+        cfg["method"] = "base"
+        base = run_dir(cfg)
+        initialize(base, cfg)
+        update(base, stage="done")
+        model = cfg["student"]["model_path"]
+        for split in ("dev", "official_dev"):
+            directory = base / "evaluations" / split / f"{split}-round-000"
+            tasks = []
+            for task in self.tasks:
+                result = directory / "rollouts" / task / "result.json"
+                write(result, dict(task=task, student=model, round=0, phase=split, status="failed"))
+                tasks.append(dict(task=task, result=str(result), status="failed"))
+            write(directory / "metrics.json", dict(student=model, split=split, round=0, total=3,
+                  data_source=cfg["benchmark"]["data"]["sources"][split], statuses={"failed": 3}, success_rate=0, tasks=tasks))
+        cfg["method"] = "expert_sft"
+        cfg["evaluation"]["shared_r0_run"] = str(base)
+        root = run_dir(cfg)
+        initialize(root, cfg)
+        first = "evaluations/dev/dev-round-000/metrics.json"
+        write(root / first, dict(read(base / first), shared_from=str(base)))
+        with patch("rsiforteaching.integrations.service.StudentService.activate") as start:
+            state = await _run_stages(root, cfg, "baseline", False, None)
+            start.assert_not_called()
+        self.assertEqual((state["stage"], state["previous_dev"]), ("teaching", 0))
+        self.assertFalse((root / "evaluations/test").exists())
+        self.assertEqual(read(root / "evaluations/official_dev/official_dev-round-000/metrics.json")["shared_from"], str(base))
+        collect(self.root, self.root / "results")
+        self.assertEqual(read(self.root / "results/summary.json")["evaluation_tasks"], 6)
+        update(root, stage="baseline")
+        cfg["student"]["generation"]["max_tokens"] += 1
+        with self.assertRaisesRegex(ValueError, "Incompatible"):
+            await _run_stages(root, cfg, "baseline", False, None)
+
+    async def test_expert_start_and_order(self):
+        cfg = self.config
+        cfg["method"] = "expert_sft"
+
+        async def runner(root, config, phase, n):
+            reports = []
+            request = build_request([dict(role="user", content="task")], config["student"], tools=[])
+            for task in task_order(self.tasks, config, phase, n):
+                directory = root / "rollouts" / task
+                report = dict(task=task, id=task, student=config["student"]["model_path"], phase=phase,
+                              round=n, directory=str(directory), teacher_version=None, task_success=task != "a_2")
+                reports.append(report)
+                write(directory / "result.json", report)
+                Trajectory(directory).decision(0, request, Selection(source="expert", accepted=Response(content="ok")))
+            for r in reversed(reports):
+                if r["task_success"]:
+                    append(root / "demonstrations/index.jsonl", r)
+            return reports
+
+        await collect_expert(cfg, 2, runner)
+        cfg["training"]["expert_root"] = str(expert_root(cfg))
+        cfg["student"]["variant"] = "qwen3.5-0.8B"
+        root = run_dir(cfg)
+        write(root / "state.json", dict(student="small-r1-e2"))
+
+        def length(messages, tools, checkpoint, prefix, thinking):
+            self.assertEqual(checkpoint, "small-r1-e2")
+            return 11 if prefix else 17
+
+        data = export_sft_dataset(root, cfg, 2, length)
+        records = [row["metadata"] for row in rows(data["path"])]
+        self.assertEqual(data["student"], "small-r1-e2")
+        self.assertEqual(data["supervised_target_tokens"], 12)
+        self.assertEqual([r["rollout_id"] for r in records], ["a_3", "a_1"])
+        self.assertTrue(all(r["student_checkpoint"] == data["student"] for r in records))
+
+    def test_epoch_exports(self):
+        for i in (30, 61):
+            hf = self.root / f"hf_{i}"
+            write(hf / "config.json", {})
+            (hf / "model.safetensors").touch()
+        for i in [*range(62), 61]:
+            append(self.root / "consumption.jsonl", dict(rollout=i, step=0, samples=32, tokens=100,
+                                                         updated=i != 60, nll=50))
+        result = epoch_results(self.root, 1000, 32, 61)
+        self.assertEqual(result["epochs"]["E1"]["rollout_id"], 30)
+        self.assertEqual(result["epochs"]["E2"]["hf_path"], str(self.root / "hf_61"))
+        self.assertEqual((result["consumed_samples"], result["actual_updates"]), (1984, 61))
+        self.assertEqual((result["consumed_supervised_tokens"], result["dropped_samples"]), (6200, 16))

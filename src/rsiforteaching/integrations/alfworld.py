@@ -5,6 +5,7 @@ from multiprocessing import get_context
 from pathlib import Path
 from uuid import uuid4
 
+from rsiforteaching.data.manifests import manifest_tasks, task_order
 from rsiforteaching.data.trajectory import Trajectory
 from rsiforteaching.evaluation.metrics import require_valid_report
 from rsiforteaching.integrations.inference import Student
@@ -67,9 +68,9 @@ async def trial(root, output, config, phase, n, task, game, view):
             prompts = Path(config["assets"]) / "student/prompts"
             system = "\n".join((prompts / p).read_text(encoding="utf8") for p in ("system.md", config["benchmark"]["prompt"]))
             history = [dict(role="system", content=system), dict(role="user", content=initial)]
-            student = Student(config["student"], checkpoint)
-            teacher = Teacher(root, config, view, n, uid) if view else None
             mode = config["method"] if view else "base"
+            student = None if mode == "expert_sft" else Student(config["student"], checkpoint)
+            teacher = Teacher(root, config, view, n, uid) if view else None
             agent = await run_rollout(history, config["student"], checkpoint, limits,
                 lambda actions: loop.run_in_executor(pool, _step, actions),
                 lambda request: choose(mode, request, student, teacher), Trajectory(directory))
@@ -107,22 +108,7 @@ def batch_view(root, config, n, i, tasks):
 async def run_job(root, config, phase, round_no, learning=None):
     teaching = phase == "teaching"
     bench = config["benchmark"]
-    split = "train" if teaching else phase
-    prefix = "train" if teaching else "valid_seen"
-    manifest = Path(bench["splits"][split])
-    data = Path(bench["data_root"]).resolve()
-    tasks = {}
-    for entry in manifest.read_text(encoding="utf8").splitlines():
-        p = Path(entry)
-        game = (data / p).resolve(strict=True)
-        if not game.is_relative_to(data / prefix) or p.name != "game.tw-pddl" or p != game.relative_to(data):
-            raise ValueError(f"Invalid ALFWorld game in {manifest}: {entry}")
-        key = p.parent.as_posix()
-        if key in tasks:
-            raise ValueError(f"Duplicate task {key}")
-        tasks[key] = game
-    if len(tasks) != (64 if teaching else 32):
-        raise ValueError(f"Unexpected pilot manifest size: {len(tasks)}")
+    tasks = manifest_tasks(bench, phase)
     output = root / "rollouts" if teaching else root / "evaluations" / phase / f"{phase}-round-{round_no:03}" / "rollouts"
     completed = {}
     for path in output.glob("*/result.json"):
@@ -148,7 +134,7 @@ async def run_job(root, config, phase, round_no, learning=None):
                 learning.submit_reflection(r)
 
     size = config["learning"]["batch"] if teaching else len(tasks)
-    order = list(tasks)
+    order = task_order(tasks, config, phase, round_no)
     for start in range(0, len(tasks), size):
         group = order[start:start + size]
         view = batch_view(root, config, round_no, start // size + 1, group) if teaching else None

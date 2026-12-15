@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 import json
 
+from rsiforteaching.data.expert import expert_data
 from rsiforteaching.data.records import Response
 from rsiforteaching.data.trajectory import steps
 from rsiforteaching.state import read, rows, write
@@ -37,7 +38,12 @@ def export_sft_dataset(root, config, n, length=token_length):
     directory.mkdir(parents=True, exist_ok=True)
     checkpoint = read(root / "state.json")["student"]
     indexed = {r["id"]: r for r in rows(root / "demonstrations/index.jsonl")}
-    if pool == "explicit":
+    collection = None
+    if train.get("expert_root"):
+        if config["method"] != "expert_sft" or pool != "round":
+            raise ValueError("External expert demonstrations require expert_sft and round pooling")
+        collection, selected = expert_data(config, n)
+    elif pool == "explicit":
         ids = [r["id"] for r in rows(Path(train["index"]).resolve(strict=True))]
         if len(ids) != len(set(ids)):
             raise ValueError("Duplicate IDs in demonstration index")
@@ -50,6 +56,11 @@ def export_sft_dataset(root, config, n, length=token_length):
     info = {"path": str(path), "round": n, "pool": pool, "samples": 0, "sources": [], "student": checkpoint,
             "context_length": train["sequence_length"], "preserve_history_cot": config["student"]["preserve_history_cot"],
             "enable_thinking": config["student"].get("enable_thinking", True)}
+    info["supervised_target_tokens"] = 0
+    if source := config.get("benchmark", {}).get("data", {}).get("sources", {}).get("train"):
+        info["data_source"] = source
+    if collection:
+        info.update(expert_root=train["expert_root"], tokenizer_source=collection["tokenizer_source"])
     with NamedTemporaryFile("w", dir=directory, encoding="utf-8", delete=False) as stream:
         temp = Path(stream.name)
     try:
@@ -58,12 +69,19 @@ def export_sft_dataset(root, config, n, length=token_length):
                 report = read(Path(entry["directory"]) / "result.json")
                 if report["phase"] != "teaching" or report["task_success"] is not True or report["round"] > n:
                     raise ValueError(f"Invalid teaching demonstration {entry['id']}")
+                if collection and report != entry:
+                    raise ValueError(f"Changed expert result: {entry['id']}")
                 indices = []
                 for sample in examples(report):
+                    if collection:
+                        sample["metadata"].update(student_checkpoint=checkpoint, collection_path=entry["directory"],
+                                                  tokenizer_source=collection["tokenizer_source"])
                     index = sample["metadata"]["step_index"]
                     size = length(sample["messages"], sample["tools"], checkpoint, False, info["enable_thinking"])
                     if size > train["sequence_length"]:
                         raise ValueError(f"{report['id']} step {index}: {size} tokens exceeds {train['sequence_length']}")
+                    prefix = length(sample["messages"][:-1], sample["tools"], checkpoint, True, info["enable_thinking"])
+                    info["supervised_target_tokens"] += size - prefix
                     stream.write(json.dumps(sample, ensure_ascii=False) + "\n")
                     indices.append(index)
                 info["samples"] += len(indices)

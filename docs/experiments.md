@@ -1,12 +1,14 @@
 # 实验配置与 HPC 核对
 
+正式三轮实验请使用 [Orion v1.2 操作说明](orion-v1.2.md)。下文保留 Pilot 与通用实验管理入口。
+
 ## 现行实验管理
 
 新实验从原始学生权重、当前 Seed Skills 和空 Memory 开始。正式结果重新跑。保留旧 Run 供历史查阅，不迁移、续跑、汇总或清理它们。开发使用 main，当前运行环境为 Orion。旧集群脚本可能仍拼四层路径或缺少新参数，恢复使用前需重新核对。
 
 ### 入口与命名
 
-[ALFWorld](../configs/experiments/alfworld.yaml) 和 [AppWorld](../configs/experiments/appworld.yaml) 默认组名 `pilot`、Qwen3.5-4B、seed 42、原生 thinking、Azure `gpt-6.2-sol`，显式教学 reasoning 和前缀缓存。两个 Pilot 分别使用 64/32 和 12/6 题，运行一轮并关闭 Test。正式研究的规模和轮数另定。保留 Kimi 配置以及 `teacher.prompt_cache: legacy`。
+[ALFWorld](../configs/experiments/alfworld.yaml) 和 [AppWorld](../configs/experiments/appworld.yaml) 默认组名 `pilot`、Qwen3.5-4B、seed 42、原生 thinking、Azure `gpt-6.2-sol`，显式教学 reasoning 和前缀缓存。两个 Pilot 分别使用 64/32 和 12/6 题，运行一轮并关闭 Test。正式入口单独配置三轮教学、双评测和最终 Test。保留 Kimi 配置以及 `teacher.prompt_cache: legacy`。
 
 一次独立实验为一个 Run。每次启动形成一个 Attempt。`config.load_config` 按一级 includes、入口、显式 local、CLI 的顺序合并。`config.run_dir` 唯一决定目录，`run`、`teach`、`path` 共用参数。
 

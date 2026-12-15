@@ -6,8 +6,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from rsiforteaching.data.manifests import manifest_tasks, task_order
 from rsiforteaching.data.trajectory import Trajectory
-from rsiforteaching.evaluation.metrics import appworld_tasks, require_valid_report
+from rsiforteaching.evaluation.metrics import require_valid_report
 from rsiforteaching.integrations.alfworld import batch_view
 from rsiforteaching.integrations.inference import Student
 from rsiforteaching.interaction.appworld_rollout import run_rollout
@@ -81,9 +82,9 @@ async def trial(root, output, config, phase, n, task, checkpoint, view):
             prompts = Path(config["assets"]) / "student/prompts"
             system = "\n".join((prompts / p).read_text(encoding="utf8") for p in ("system.md", config["benchmark"]["prompt"]))
             history = [dict(role="system", content=system), dict(role="user", content=json.dumps(public, ensure_ascii=False))]
-            student = Student(config["student"], checkpoint)
-            teacher = Teacher(root, config, view, n, uid) if view else None
             mode = config["method"] if view else "base"
+            student = None if mode == "expert_sft" else Student(config["student"], checkpoint)
+            teacher = Teacher(root, config, view, n, uid) if view else None
             # A context stop can precede the first decision.
             for name in ("trajectory.jsonl", "teaching_log.jsonl"):
                 (directory / name).touch()
@@ -104,7 +105,7 @@ async def run_job(root, config, phase, round_no, learning=None):
     teaching = phase == "teaching"
     if not teaching or config["method"] != "ours":
         learning = None
-    tasks = appworld_tasks(config["benchmark"], phase)
+    tasks = task_order(manifest_tasks(config["benchmark"], phase), config, phase, round_no)
     checkpoint = read(root / "state.json")["student"]
     output = root / "rollouts" if teaching else root / "evaluations" / phase / f"{phase}-round-{round_no:03}" / "rollouts"
     completed = {}

@@ -81,6 +81,23 @@ def appworld_scores(reports, manifest):
                 scenarios=len(groups))
 
 
+def baseline_brief(reports):
+    counts = Counter()
+    for report in reports:
+        decisions, actions = [], []
+        for event in rows(Path(report["directory"]) / "trajectory.jsonl"):
+            if event["event"] == "decision":
+                decisions.append(event.get("issue_kind"))
+            elif action := event["result"].get("action"):
+                actions.append(action.strip())
+        counts["first_generation_limit"] += decisions[:1] == ["generation_limit"]
+        counts["any_generation_limit"] += "generation_limit" in decisions
+        counts["format"] += "format" in decisions
+        counts["context_limit"] += report["agent"]["stop"] == "context_limit"
+        counts["repeated_action"] += len(actions) != len(set(actions))
+    return {k: {"tasks": v, "rate": v / len(reports)} for k, v in counts.items()}
+
+
 def evaluation(reports, checkpoint, *, benchmark=None, split=None):
     if not reports:
         raise ValueError("Empty evaluation")
@@ -89,6 +106,18 @@ def evaluation(reports, checkpoint, *, benchmark=None, split=None):
     statuses = Counter(r["status"] for r in reports)
     result = dict(student=checkpoint, total=len(reports), statuses=dict(statuses),
                   success_rate=statuses["passed"] / len(reports))
+    sources = (benchmark or {}).get("data", {}).get("sources", {})
+    if split in sources:
+        result["data_source"] = sources[split]
+        if benchmark["runner"] == "alfworld":
+            groups = defaultdict(list)
+            for r in reports:
+                kind = read(Path(r["task_path"]).with_name("traj_data.json"))["task_type"]
+                groups[kind].append(r["task_success"])
+            result["by_type"] = {k: dict(total=len(v), passed=sum(v), success_rate=sum(v) / len(v))
+                                 for k, v in groups.items()}
+            if split == "test":
+                return result
     if benchmark and benchmark.get("runner") == "appworld":
         result.update(appworld_scores(reports, appworld_tasks(benchmark, split)))
         result["data_source"] = {"dev": "train_feedback", "test": "test_normal"}.get(split, split)
@@ -114,7 +143,7 @@ def _round(n):
 
 
 USAGE_FIELDS = ("prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens", "cache_write_tokens", "seconds")
-COST_KEYS = ("round", "purpose", "phase", "provider", "deployment", "cache_mode")
+COST_KEYS = ("round", "stage", "reasoning_effort", "max_tokens", "purpose", "phase", "provider", "deployment", "cache_mode")
 
 
 def _count(ledger, kind, reply):
@@ -129,6 +158,24 @@ def _count(ledger, kind, reply):
             stats[key + "_calls"] = stats.get(key + "_calls", 0) + 1
     if any(usage.get(k) is None for k in ("prompt_tokens", "completion_tokens")):
         stats["missing_token_usage_calls"] = stats.get("missing_token_usage_calls", 0) + 1
+
+
+def teacher_costs(root, usages, bucket=None):
+    costs = {}
+    for path in sorted(root.glob("logs/attempts/*/teacher_calls.jsonl")):
+        for call in rows(path):
+            call.setdefault("usage", {})
+            kind = "teacher." + call["purpose"]
+            _count(usages, kind, call)
+            if bucket and call.get("round") is not None:
+                _count(bucket(call["round"])["usage"], kind, call)
+            if "stage" not in call and call["purpose"] != "teaching":
+                call.pop("phase", None)
+            key = tuple(call.get(field) for field in COST_KEYS)
+            stats = costs.setdefault(key, dict(zip(COST_KEYS, key), calls=0, failures=0))
+            _count(costs, key, call)
+            stats["failures"] += int(bool(call.get("issue") or call.get("issue_kind")))
+    return costs
 
 
 def summarize(root, config=None):
@@ -214,20 +261,7 @@ def summarize(root, config=None):
             entry = bucket(trial["round"]) if trial is not None else None
             count_log(log.parent, entry, batch.parent.name)
 
-    costs = {}
-    for path in sorted(root.glob("logs/attempts/*/teacher_calls.jsonl")):
-        for call in rows(path):
-            call.setdefault("usage", {})
-            kind = "teacher." + call["purpose"]
-            _count(usages, kind, call)
-            if call.get("round") is not None:
-                _count(bucket(call["round"])["usage"], kind, call)
-            if call["purpose"] != "teaching":
-                call.pop("phase", None)
-            key = tuple(call.get(field) for field in COST_KEYS)
-            stats = costs.setdefault(key, dict(zip(COST_KEYS, key), calls=0, failures=0))
-            _count(costs, key, call)
-            stats["failures"] += int(bool(call.get("issue") or call.get("issue_kind")))
+    costs = teacher_costs(root, usages, bucket)
     demo_ids = {}
     teaching_successes = 0
     for demo in rows(root / "demonstrations/index.jsonl"):
@@ -246,7 +280,11 @@ def summarize(root, config=None):
         entry = bucket(record["round"])
         status = record["status"]
         evolutions.append(status)
-        entry["teacher_evolution"]["evolutions"] += 1
+        evolution = entry["teacher_evolution"]
+        evolution["evolutions"] += 1
+        key = "retries" if record.get("retry_of") else ("slow" if record.get("trigger") == "student_learning" else "fast")
+        evolution[key] = evolution.get(key, 0) + 1
+        evolution["corrections"] = evolution.get("corrections", 0) + max(0, len(record.get("attempts", [])) - 1)
         entry["teacher_evolution"][status] += 1
 
     samples, training = {}, []
@@ -255,21 +293,36 @@ def summarize(root, config=None):
         samples[path.parent.name] = data["samples"]
         bucket(data["round"])["data"] = {
             "samples": data["samples"], "pool": data["pool"], "path": data["path"],
-            "trajectories": len({s["rollout"] for s in data["sources"]}), "supervised_target_tokens": None}
+            "trajectories": len({s["rollout"] for s in data["sources"]}), "supervised_target_tokens": data.get("supervised_target_tokens")}
     for path in sorted(root.glob("checkpoints/*/checkpoint.json")):
         checkpoint = read(path)
         brief = {k: checkpoint.get(k) for k in ("round", "seconds", "source_student_checkpoint", "inference_model_path")}
         training.append(brief)
-        bucket(checkpoint["round"])["training"] = {**brief, "iteration": checkpoint.get("iteration")}
+        bucket(checkpoint["round"])["training"] = {k: v for k, v in checkpoint.items() if k not in ("config", "command")}
 
     for n, entry in rounds.items():
         teaching = entry["teaching"]
+        if n and config and (external := config.get("training", {}).get("expert_root")):
+            path = Path(external) / f"round_{n:03}" / "collection.json"
+            if path.exists():
+                info = read(path)
+                teaching.update(total=info["total"], passed=info["passed"], failed=info["total"] - info["passed"],
+                                demonstrations=len(info["successes"]), cost_source=str(path.parent.resolve()))
+                teaching_successes += teaching["demonstrations"]
+                entry["behavior"]["expert_responses"] = info["expert_responses"]
+                actions["expert"] += info["expert_responses"]
         teaching["success_rate"] = teaching["passed"] / teaching["total"] if teaching["total"] else None
         counts = entry["behavior"]["counts"]
         total = sum(counts.values())
         entry["behavior"]["fractions"] = {key: count / total if total else None for key, count in counts.items()}
         dev = entry["student_performance"]["dev"]
         entry["complete"] = bool(dev and not dev["invalid"]) if n == 0 else round_finished(state, n)
+        if config and config.get("evaluation", {}).get("independent_dev"):
+            pools = ["dev", "official_dev"]
+            if config["method"] == "base" or n == config["rounds"]:
+                pools.append("test")
+            entry["complete"] &= all(entry["student_performance"].get(k) and
+                                     not entry["student_performance"][k]["invalid"] for k in pools)
         if identity:
             teacher = teacher_at(root, state, n, required=False, versions=versions)
             entry["teacher_end_version"] = teacher["version"]

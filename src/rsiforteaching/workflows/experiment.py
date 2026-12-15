@@ -6,8 +6,11 @@ import yaml
 from rsiforteaching.attempts import attempt
 from rsiforteaching.config import check_ancestors, required, run_dir
 from rsiforteaching.data.dataset import export_sft_dataset
+from rsiforteaching.data.expert import expert_data
+from rsiforteaching.data.manifests import manifest_tasks
 from rsiforteaching.evaluation.feedback import diagnostics, summarize_interaction, summarize_sft_data
-from rsiforteaching.evaluation.metrics import evaluation, read_evaluation, require_valid_report, summarize
+from rsiforteaching.evaluation.metrics import (baseline_brief, evaluation, read_evaluation, require_valid_report,
+                                               saved_score, summarize)
 from rsiforteaching.integrations.service import StudentService
 from rsiforteaching.integrations.slime import train_student
 from rsiforteaching.integrations.teacher_provider import teacher_session
@@ -52,6 +55,8 @@ def scientific_config(config):
 
 
 def open_run(config, resume):
+    if config.get("training", {}).get("expert_root") and config["method"] != "expert_sft":
+        raise ValueError("Shared demonstrations require expert_sft")
     if config["method"] != "base":
         require_training_thinking(config["student"])
         if config["benchmark"].get("runner") == "appworld":
@@ -86,10 +91,44 @@ def job_runner(config):
     return run_job
 
 
+def shared_score(config, split, checkpoint):
+    origin = Path(config["evaluation"]["shared_r0_run"])
+    base = workflow_config(origin)
+    if (base["method"] != "base" or read(origin / "state.json")["stage"] not in ("test", "done")
+            or any(base.get(key) != config.get(key) for key in
+                   ("name", "seed", "student", "benchmark", "interaction", "assets"))
+            or base["evaluation"] != {k: v for k, v in config["evaluation"].items() if k != "shared_r0_run"}):
+        raise ValueError(f"Incompatible or unfinished shared Base: {origin}")
+    path = origin / "evaluations" / split / f"{split}-round-000" / "metrics.json"
+    report = saved_score(path, split, 0, checkpoint)
+    tasks = manifest_tasks(config["benchmark"], split)
+    if report.get("data_source") != config["benchmark"]["data"]["sources"][split]:
+        raise ValueError(f"Wrong shared {split} data source")
+    if report["total"] != len(tasks) or [t["task"] for t in report["tasks"]] != list(tasks):
+        raise ValueError(f"Shared Base does not match {split} manifest")
+    for task in report["tasks"]:
+        if Path(task["result"]).resolve().parent.parent != path.parent / "rollouts":
+            raise ValueError(f"Expected Base rollout for {task['task']}")
+        trial = read(task["result"])
+        if (trial["task"], trial["student"], trial["phase"], trial["round"], trial["status"]) != (
+                task["task"], checkpoint, split, 0, task["status"]):
+            raise ValueError(f"Inconsistent shared result: {task['result']}")
+    return dict(report, shared_from=str(origin))
+
+
 async def evaluate_student(root, config, split, n, checkpoint):
     run_job = job_runner(config)
     directory = root / "evaluations" / split / f"{split}-round-{n:03}"
     path = directory / "metrics.json"
+    if (n == 0 and split in ("dev", "official_dev") and "standalone" not in config
+            and config.get("evaluation", {}).get("shared_r0_run")):
+        result = shared_score(config, split, checkpoint)
+        if path.exists():
+            if saved_score(path, split, n, checkpoint) != result:
+                raise ValueError(f"Conflicting shared evaluation at {path}")
+        else:
+            write(path, result)
+        return result
     if path.exists():
         result = read_evaluation(path)
         if result["student"] != checkpoint:
@@ -98,11 +137,17 @@ async def evaluate_student(root, config, split, n, checkpoint):
             return result
     reports = await run_job(root, config, split, n)
     result = {**evaluation(reports, checkpoint, benchmark=config["benchmark"], split=split), "split": split, "round": n}
+    if n == 0 and config.get("evaluation", {}).get("independent_dev") and split in ("dev", "official_dev"):
+        result["diagnostics"] = baseline_brief(reports)
     write(path, result)
     return result
 
 
 async def run_teaching(root, config, n, service, checkpoint):
+    if config.get("training", {}).get("expert_root"):
+        info, selected = expert_data(config, n)
+        print(f"Shared Expert R{n}: {len(selected)}/{info['total']} successful", flush=True)
+        return None
     run_job = job_runner(config)
     learning = TeacherLearning(root, config) if config["method"] == "ours" else None
     try:
@@ -151,16 +196,22 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 break
             dataset_path = root / "datasets" / f"round_{n:03}" / "dataset.json"
             checkpoint_path = root / "checkpoints" / f"round_{n:03}" / "checkpoint.json"
-            if stage in ("baseline", "dev", "test"):
+            evaluation_config = config.get("evaluation", {})
+            dual = evaluation_config.get("independent_dev")
+            if stage in ("dev", "test") or stage == "baseline" and not evaluation_config.get("shared_r0_run"):
                 await service.activate(current)
             publish_ready = False
             if stage == "baseline":
-                await evaluate_student(root, config, "dev", 0, current)
+                for split in (("dev", "official_dev") if dual else ("dev",)):
+                    score = await evaluate_student(root, config, split, 0, current)
+                    if dual and state["method"] == "base":
+                        print(f"R0 {split}: n={score['total']} success={score['success_rate']:.2%} "
+                              f"{score['diagnostics']}", flush=True)
                 advance_round(root, config, 0, previous_dev=0)
                 publish_ready = True
             elif stage == "teaching":
                 reports = await run_teaching(root, config, n, service, current)
-                if config["benchmark"].get("runner") in ("alfworld", "appworld"):
+                if reports is not None and config["benchmark"].get("runner") in ("alfworld", "appworld"):
                     print(f"Teaching finished: {len(reports)} tasks, {sum(r['task_success'] for r in reports)} successful", flush=True)
                 update(root, stage="export")
             elif stage == "export":
@@ -183,6 +234,8 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 update(root, student=checkpoint, stage="dev")
             elif stage == "dev":
                 await evaluate_student(root, config, "dev", n, current)
+                if dual:
+                    await evaluate_student(root, config, "official_dev", n, current)
                 if state["method"] == "ours":
                     update(root, stage="feedback")
                 else:

@@ -1,0 +1,38 @@
+includes:
+  - defaults.yaml
+  - ../models/qwen3.5-4B.yaml
+  - ../benchmarks/appworld.yaml
+  - ../training/full-sft.yaml
+  - ../teachers/azure-gpt.yaml
+
+name: main
+assets: ../../harnesses/appworld
+output_root: "$WORK/outputs/rsi-v1.2"
+method: ours
+seed: 42
+rounds: 3
+student:
+  enable_thinking: true
+  preserve_history_cot: false
+  context_length: 65536
+  generation: {max_tokens: 8192, temperature: 0.6, top_p: 0.95, top_k: 20, presence_penalty: 0}
+teacher:
+  sampling: {max_tokens: 16384}
+  stages:
+    student_learning: {effort: high, max_tokens: 32768}
+    evolution: {effort: high, max_tokens: 32768}
+training: {pool: round, epochs: 2, batch: 8, save_interval: epoch, sequence_length: 65536, lr: 0.00001, bf16: true}
+interaction: {format_corrections: 0, tool_output_chars: 6000}
+teaching: {max_steps: 30, concurrency: 2, timeout_sec: 3600, command_timeout_sec: 60, round_shuffle_seed: 42}
+evaluation: {max_steps: 30, concurrency: 2, timeout_sec: 3600, command_timeout_sec: 60, run_test: true, independent_dev: true}
+learning: {batch: 6, reflection_concurrency: 1, dev_feedback_case_limit: 8, dev_feedback_max_chars: 60000}
+benchmark:
+  data:
+    counts: {train: 72, dev: 18, official_dev: 57, test: 168}
+    sources: {train: train_teaching, dev: train_feedback, official_dev: official_dev, test: test_normal}
+  splits:
+    train: "$APPWORLD_ROOT/splits/train.txt"
+    dev: "$APPWORLD_ROOT/splits/feedback.txt"
+    official_dev: "$APPWORLD_ROOT/splits/official_dev.txt"
+    test: "$APPWORLD_ROOT/splits/test_normal.txt"
+    test_challenge: null
