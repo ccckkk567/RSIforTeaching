@@ -1,0 +1,23 @@
+includes:
+  - defaults.yaml
+  - ../models/qwen3.5-4B.yaml
+  - ../benchmarks/appworld.yaml
+  - ../training/full-sft.yaml
+  - ../teachers/azure-gpt.yaml
+
+name: pilot
+assets: ../../harnesses/appworld
+method: ours
+seed: 42
+rounds: 1
+tracking: {mode: disabled}
+student: {enable_thinking: true, preserve_history_cot: false}
+interaction:
+  pre_prompt: teaching.md
+  post_prompt: teaching.md
+  format_corrections: 0
+  tool_output_chars: 6000
+teaching: {max_steps: 30, concurrency: 2, timeout_sec: 3600, command_timeout_sec: 60}
+evaluation: {max_steps: 30, concurrency: 2, timeout_sec: 3600, command_timeout_sec: 60, run_test: false}
+learning: {batch: 6, reflection_concurrency: 1}
+training: {pool: round, epochs: 1, batch: 8, save_interval: 5}

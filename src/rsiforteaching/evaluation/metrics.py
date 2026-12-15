@@ -1,4 +1,4 @@
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from rsiforteaching.state import read, rows
@@ -38,16 +38,54 @@ def read_evaluation(path):
     return result
 
 
-def evaluation(reports, checkpoint):
+def appworld_tasks(benchmark, phase):
+    split = "train" if phase == "teaching" else phase
+    path = Path(benchmark["splits"][split])
+    tasks = [line.strip() for line in path.read_text(encoding="utf8").splitlines() if line.strip()]
+    if not tasks or len(tasks) != len(set(tasks)):
+        raise ValueError(f"Empty or duplicate AppWorld tasks in {path}")
+    if any(not t.partition("_")[0].isalnum() or t.partition("_")[2] not in ("1", "2", "3") for t in tasks):
+        raise ValueError(f"Invalid AppWorld task IDs in {path}")
+    return tasks
+
+
+def appworld_scores(reports, manifest):
+    tasks = [r["task"] for r in reports]
+    if not tasks or len(set(tasks)) != len(tasks) or Counter(tasks) != Counter(manifest):
+        raise ValueError("AppWorld evaluation must cover the manifest exactly once")
+    groups = defaultdict(list)
+    for report in reports:
+        scenario = report["scenario_id"]
+        if report["task"].partition("_")[0] != scenario or report["task_success"] is not (report["status"] == "passed"):
+            raise ValueError("Inconsistent AppWorld scenario or verdict")
+        groups[scenario].append(report["task_success"])
+    if any(len(scores) != 3 for scores in groups.values()):
+        raise ValueError("AppWorld metrics require three tasks per scenario")
+    # AppWorld 0.1.3.post1 Metric rounds the fraction before the displayed percentage.
+    def percent(passed, total):
+        return round(100 * round(passed / total, 4), 1)
+
+    return dict(tgc_percent=percent(sum(r["task_success"] for r in reports), len(tasks)),
+                sgc_percent=percent(sum(all(scores) for scores in groups.values()), len(groups)),
+                scenarios=len(groups))
+
+
+def evaluation(reports, checkpoint, *, benchmark=None, split=None):
     if not reports:
         raise ValueError("Empty evaluation")
     for report in reports:
         require_valid_report(report)
     statuses = Counter(r["status"] for r in reports)
-    return {"student": checkpoint, "total": len(reports), "statuses": dict(statuses),
-            "success_rate": statuses["passed"] / len(reports),
-            "tasks": [{"task": r["task"], "status": r["status"], "result": str(Path(r["directory"]) / "result.json")}
-                      for r in reports]}
+    result = dict(student=checkpoint, total=len(reports), statuses=dict(statuses),
+                  success_rate=statuses["passed"] / len(reports))
+    if benchmark and benchmark.get("runner") == "appworld":
+        result.update(appworld_scores(reports, appworld_tasks(benchmark, split)))
+        result["data_source"] = {"dev": "train_feedback", "test": "test_normal"}.get(split, split)
+        if split in ("test", "test_normal", "test_challenge"):
+            return result
+    result["tasks"] = [{"task": r["task"], "status": r["status"], "result": str(Path(r["directory"]) / "result.json")}
+                       for r in reports]
+    return result
 
 
 SOURCES = ("student", "teacher_act", "revise")

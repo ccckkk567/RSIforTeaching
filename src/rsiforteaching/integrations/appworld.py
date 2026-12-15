@@ -1,0 +1,147 @@
+"""Native AppWorld scheduling. AppWorld and its Pydantic 1 dependencies live in the worker."""
+import asyncio
+import json
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
+from uuid import uuid4
+
+from rsiforteaching.data.trajectory import Trajectory
+from rsiforteaching.evaluation.metrics import appworld_tasks, require_valid_report
+from rsiforteaching.integrations.alfworld import batch_view
+from rsiforteaching.integrations.inference import Student
+from rsiforteaching.interaction.appworld_rollout import run_rollout
+from rsiforteaching.interaction.controller import choose
+from rsiforteaching.state import append, read, rows, write
+from rsiforteaching.teacher.harness import Teacher
+
+
+@asynccontextmanager
+async def session(config, directory):
+    repo = Path(config["project"])
+    world = (directory / "world").resolve()
+    world.mkdir(parents=True)
+    env = {key: os.environ[key] for key in
+           ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "LD_LIBRARY_PATH") if key in os.environ}
+    env.update(WORK=os.environ["WORK"], IMAGE=os.environ["IMAGE"], REPO=str(repo),
+               APPWORLD_ROOT=config["benchmark"]["data_root"])
+    with (directory / "worker.log").open("ab") as log:
+        proc = await asyncio.create_subprocess_exec(
+            "bash", str(repo / "scripts/appworld/worker.sh"), str(world), cwd=repo, env=env,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log, limit=1024 * 1024)
+
+        async def request(op, **fields):
+            proc.stdin.write((json.dumps(dict(op=op, **fields), allow_nan=False) + "\n").encode())
+            await proc.stdin.drain()
+            line = await proc.stdout.readline()
+            if not line:
+                raise RuntimeError(f"Worker exited during {op}, see {directory / 'worker.log'}")
+            reply = json.loads(line)
+            if reply.pop("op") != op:
+                raise ValueError(f"Unexpected worker reply during {op}")
+            return reply
+
+        try:
+            yield request
+            async with asyncio.timeout(30):
+                await request("close")
+                if await proc.wait():
+                    raise RuntimeError(f"Worker failed to close, see {directory / 'worker.log'}")
+        finally:
+            # EOF also closes the world on a controller error or cancellation.
+            proc.stdin.close()
+            if proc.returncode is None:
+                try:
+                    await asyncio.wait_for(proc.wait(), 10)
+                except TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+
+
+async def trial(root, output, config, phase, n, task, checkpoint, view):
+    uid = uuid4().hex
+    directory = output / uid
+    limits = config["teaching" if phase == "teaching" else "evaluation"]
+    report = dict(id=uid, trial=uid, runner="appworld", task=task, phase=phase, round=n,
+                  directory=str(directory), student=checkpoint, teacher_version=view["version"] if view else None)
+    try:
+        async with session(config, directory) as worker:
+            public = await worker("start", task_id=task, trial=uid, max_steps=limits["max_steps"],
+                                  command_timeout_sec=limits["command_timeout_sec"],
+                                  output_chars=config["interaction"]["tool_output_chars"])
+            report["scenario_id"] = public.pop("scenario_id")
+            if report["scenario_id"] != task.split("_")[0]:
+                raise ValueError("Worker returned the wrong scenario")
+            if not isinstance(public["instruction"], str) or not isinstance(public["supervisor"], dict):
+                raise ValueError("Invalid AppWorld task description")
+            write(directory / "task.json", dict(task_id=task, **public, student=checkpoint,
+                  teacher_version=report["teacher_version"], memory_after=view["memory_after"] if view else None,
+                  memory_through=view["memory_through"] if view else None,
+                  memory_ids=[e["id"] for e in view["history"]] if view else []))
+            prompts = Path(config["assets"]) / "student/prompts"
+            system = "\n".join((prompts / p).read_text(encoding="utf8") for p in ("system.md", config["benchmark"]["prompt"]))
+            history = [dict(role="system", content=system), dict(role="user", content=json.dumps(public, ensure_ascii=False))]
+            student = Student(config["student"], checkpoint)
+            teacher = Teacher(root, config, view, n, uid) if view else None
+            mode = config["method"] if view else "base"
+            # A context stop can precede the first decision.
+            for name in ("trajectory.jsonl", "teaching_log.jsonl"):
+                (directory / name).touch()
+            agent = await run_rollout(history, config, checkpoint, phase,
+                                      lambda request: choose(mode, request, student, teacher), worker, Trajectory(directory))
+            if type(agent["success"]) is not bool:
+                raise ValueError("Missing official AppWorld verdict")
+        write(directory / "agent.json", agent)
+        report.update(task_success=agent["success"], status="passed" if agent["success"] else "failed", agent=agent)
+        write(directory / "result.json", report)
+    except (Exception, asyncio.CancelledError) as error:
+        write(directory / "failure.json", {**report, "exception": repr(error)})
+        raise
+    return report
+
+
+async def run_job(root, config, phase, round_no, learning=None):
+    teaching = phase == "teaching"
+    if not teaching or config["method"] != "ours":
+        learning = None
+    tasks = appworld_tasks(config["benchmark"], phase)
+    checkpoint = read(root / "state.json")["student"]
+    output = root / "rollouts" if teaching else root / "evaluations" / phase / f"{phase}-round-{round_no:03}" / "rollouts"
+    completed = {}
+    for path in output.glob("*/result.json"):
+        r = read(path)
+        if (r["phase"], r["round"]) != (phase, round_no):
+            continue
+        require_valid_report(r)
+        if (r["student"] != checkpoint or r["task"] not in tasks or r["task"] in completed
+                or r["task_success"] is not (r["status"] == "passed") or r["id"] != path.parent.name):
+            raise ValueError(f"Inconsistent saved AppWorld result at {path}")
+        completed[r["task"]] = r
+
+    index = root / "demonstrations/index.jsonl"
+    indexed = {r["id"] for r in rows(index)} if teaching else set()
+    capacity = asyncio.Semaphore(config["teaching" if teaching else "evaluation"]["concurrency"])
+
+    async def collect(task, view):
+        async with capacity:
+            if task not in completed:
+                completed[task] = await trial(root, output, config, phase, round_no, task, checkpoint, view)
+            r = completed[task]
+            if teaching and r["task_success"] and r["id"] not in indexed:
+                append(index, r)
+                indexed.add(r["id"])
+            if learning:
+                reflection = Path(r["directory"]) / "reflection.json"
+                if not reflection.exists() or "experience_ids" not in read(reflection):
+                    learning.submit_reflection(r)
+
+    size = config["learning"]["batch"] if teaching else len(tasks)
+    for start in range(0, len(tasks), size):
+        group = tasks[start:start + size]
+        view = batch_view(root, config, round_no, start // size + 1, group) if teaching else None
+        async with asyncio.TaskGroup() as tg:
+            for task in group:
+                tg.create_task(collect(task, view))
+        if learning:
+            await learning.drain_pending()
+    return [completed[task] for task in tasks]

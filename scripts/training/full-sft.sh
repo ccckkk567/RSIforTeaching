@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 interpreter=$1
+if [[ $interpreter == /*/bin/python* ]]; then export PATH="${interpreter%/*}:$PATH"; fi
 model_args=$2
 shift 2
 case "$model_args" in

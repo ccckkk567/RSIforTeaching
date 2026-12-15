@@ -8,6 +8,8 @@ from rsiforteaching.teacher.memory import Reflections
 
 def rollout_evidence(report):
     directory = Path(report["directory"])
+    if report.get("runner") == "appworld":
+        report = {k: v for k, v in report.items() if k != "scenario_id"}
     events = []
     for entry in rows(directory / "trajectory.jsonl"):
         events.append({k: v for k, v in entry.items() if k != "request"})

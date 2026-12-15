@@ -46,9 +46,11 @@ async def execute(environment, call, timeout, command_setup=None):
     return {"stdout": result.stdout, "stderr": result.stderr, "return_code": result.return_code}
 
 
-def visible_output(text, limit):
-    if text is None or len(text) <= limit:
+def visible_output(text, limit, *, original_chars=None):
+    # A remote worker can send only the head and tail, plus the pre-truncation size.
+    if text is None or (original_chars or len(text)) <= limit:
         return text
     head = limit // 2
     tail_start = len(text) - (limit - head)
-    return f"{text[:head]}\n... [truncated {len(text) - limit} characters from the middle] ...\n{text[tail_start:]}"
+    omitted = (original_chars or len(text)) - limit
+    return f"{text[:head]}\n... [truncated {omitted} characters from the middle] ...\n{text[tail_start:]}"

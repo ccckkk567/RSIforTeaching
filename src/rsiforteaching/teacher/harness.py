@@ -26,14 +26,17 @@ def teaching_view(root, config, method):
             "history": memory.history(through, config["learning"]["history_chars"], after=after)}
 
 
-def validate_demonstration(response, tools):
+def validate_demonstration(response, tools, runner=None):
     explanation = response.reasoning.strip()
     if not explanation or "<think>" in explanation or "</think>" in explanation:
         raise ValueError("Expected a nonempty plain-text task explanation")
     allowed = {tool["function"]["name"] for tool in tools}
     if any(call.name not in allowed for call in response.tool_calls):
         raise ValueError("Tool not offered by the student environment")
-    if not tools and len(response.content.strip().splitlines()) != 1:
+    if runner == "appworld":
+        from rsiforteaching.interaction.appworld_rollout import python_action
+        python_action(response)
+    elif not tools and len(response.content.strip().splitlines()) != 1:
         raise ValueError("Expected one native action line")
 
 
@@ -44,6 +47,7 @@ class Teacher:
         self.root, self.config, self.view = root, config, view
         self.prompts = Path(config["assets"]) / "teacher/seed/prompts"
         self.explicit = config.get("teacher", {}).get("task_reasoning") == "explicit"
+        self.runner = config.get("benchmark", {}).get("runner")
         self.session = []
 
     def reasoning_prompt(self, name):
@@ -67,7 +71,7 @@ class Teacher:
             reply = await generate(config, messages, tools, **options)
             if purpose == "expert" and self.explicit and not reply.issue:
                 try:
-                    validate_demonstration(reply.response, tools)
+                    validate_demonstration(reply.response, tools, self.runner)
                 except ValueError as error:
                     reply.response, reply.issue, reply.issue_kind = None, str(error), "format"
             log.update(usage=reply.usage, issue=reply.issue, issue_kind=reply.issue_kind)
@@ -158,7 +162,7 @@ class Teacher:
                     if self.explicit:
                         if task.get("content", "").lstrip().startswith("<think>"):
                             raise ValueError("Put the explanation in task_response.reasoning only")
-                        validate_demonstration(response, request.tools)
+                        validate_demonstration(response, request.tools, self.runner)
                     decision["task_response"] = response
             except (ValueError, KeyError, TypeError) as error:
                 # ValidationError's default text can include the original private payload.

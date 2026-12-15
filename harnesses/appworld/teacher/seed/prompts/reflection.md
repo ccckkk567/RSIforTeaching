@@ -1,0 +1,5 @@
+Use kind, evidence, skills and history to derive transferable teaching lessons. For rollout evidence, compare the student's draft with the accepted response. Only an observation establishes execution. Locate the earliest consequential choice about documentation, object selection, side effects, recovery or submission. Distinguish completion from official success. An excerpt can omit relevant evidence.
+
+For student_learning, compare paired independent results on the held-out training scenarios. Examine regressions, gains and persistent failures alongside teaching_summary.interaction and teaching_summary.sft_data. Separate assisted performance from progress after training. Character counts do not measure gradient contribution. State uncertainty about causes and suggest one teaching change supported by the evidence.
+
+Return {"experiences":[{"text":"A reusable observation or hypothesis","evidence":["A supplied step, case or record reference"]}]}. An empty list is valid. Do not retain account details, answers or task-specific solutions.

@@ -83,9 +83,12 @@ def inspect_trial(item):
         raise ValueError(f"Inconsistent Dev evidence at {path}")
     directory = path.parent
     agent = read(directory / "agent.json")
+    appworld = result.get("runner") == "appworld"
     calls, events, seen = {}, {}, {}
     summary = dict(status=result["status"], stop=agent["stop"], steps=0, tools=0, nonzero=0,
                    cross_step_repeats=0, repeated_lines=0, issues={}, tokens={})
+    if appworld:
+        summary.update(execution_errors=0, completed=agent["completed"], task_success=result["task_success"])
     for e in rows(directory / "trajectory.jsonl"):
         idx = e["step_index"]
         if e["event"] == "decision":
@@ -103,6 +106,10 @@ def inspect_trial(item):
                 action = obs["action"]
                 summary["cross_step_repeats"] += int(action in seen)
                 seen[action] = idx
+                if appworld:
+                    error = obs.get("execution_error", False) or obs["observation"].startswith("Execution failed. Traceback:")
+                    summary["execution_errors"] += int(error)
+                    obs = {**obs, "action": clip(action, 300)}
                 events[idx]["results"].append({**obs, "observation": clip(obs["observation"], 500)})
                 continue
             cmd = calls[idx, e["tool_call_id"]]
@@ -157,10 +164,12 @@ def inspect_trial(item):
     summary.update(issues=dict(issues), tokens=dict(tokens))
     selected = list(dict.fromkeys(([first] if first is not None else []) + sorted(events)[-2:]))
     detail = {"termination": clip(agent.get("detail") or agent["stop"], 180), "steps": []}
-    if result.get("runner") == "alfworld":
+    if appworld or result.get("runner") == "alfworld":
         detail["initial_observation"] = clip(read(directory / "task.json")["instruction"], 1200)
         detail["excerpt"] = True
         summary["actions"] = len([ev for ev in events.values() if ev["results"]])
+        if appworld:
+            summary["steps"] = summary["actions"]
         summary.pop("tools")
         summary.pop("nonzero")
     for idx in selected:

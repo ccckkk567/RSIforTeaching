@@ -1,0 +1,13 @@
+benchmark:
+  name: appworld
+  runner: appworld
+  version: "0.1.3.post1"
+  prompt: appworld.md
+  data_root: "$APPWORLD_ROOT"
+  splits:
+    train: "$APPWORLD_ROOT/splits/pilot/train.txt"
+    dev: "$APPWORLD_ROOT/splits/pilot/feedback.txt"
+    test: "$APPWORLD_ROOT/splits/test_normal.txt"
+    official_dev: "$APPWORLD_ROOT/splits/official_dev.txt"
+    test_normal: "$APPWORLD_ROOT/splits/test_normal.txt"
+    test_challenge: "$APPWORLD_ROOT/splits/test_challenge.txt"

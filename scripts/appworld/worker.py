@@ -1,0 +1,55 @@
+"""Run in the AppWorld venv only. Reserve the pipe before importing IPython."""
+import json
+import os
+import sys
+
+
+def main():
+    protocol = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    from appworld import AppWorld
+
+    def send(op, **payload):
+        print(json.dumps(dict(op=op, **payload), ensure_ascii=False, allow_nan=False),
+              file=protocol, flush=True)
+
+    world = None
+    try:
+        for line in sys.stdin:
+            request = json.loads(line)
+            op = request["op"]
+            if op == "start" and world is None:
+                limit = request["output_chars"]
+                world = AppWorld(task_id=request["task_id"], experiment_name=request["trial"],
+                                 max_interactions=request["max_steps"], timeout_seconds=request["command_timeout_sec"],
+                                 raise_on_unsafe_syntax=True, null_patch_unsafe_execution=True)
+                task = world.task
+                public = {k: getattr(task.supervisor, k) for k in ("first_name", "last_name", "email", "phone_number")}
+                send(op, instruction=task.instruction, supervisor=public, scenario_id=task.generator_id)
+            elif op == "step":
+                output = world.execute(request["code"])
+                completed = world.task_completed()
+                error = output.startswith("Execution failed. Traceback:")
+                size = len(output)
+                if size > limit:
+                    head = limit // 2
+                    output = output[:head] + output[size - (limit - head):]
+                send(op, observation=output, completed=completed, original_chars=size, execution_error=error)
+            elif op == "evaluate":
+                tracker = world.evaluate()
+                send(op, success=bool(tracker.success))
+            elif op == "close":
+                world.close()
+                world = None
+                send(op)
+                return
+            else:
+                raise ValueError("Unexpected AppWorld operation")
+    finally:
+        if world is not None:
+            world.close()
+
+
+if __name__ == "__main__":
+    main()

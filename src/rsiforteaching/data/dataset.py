@@ -9,6 +9,11 @@ from rsiforteaching.state import read, rows, write
 from rsiforteaching.student.harness import require_training_thinking, token_length
 
 
+def supervised_messages(messages, response):
+    history = [{**m, "step_loss_mask": 0} if m["role"] == "assistant" else dict(m) for m in messages]
+    return [*history, {**response.message(), "step_loss_mask": 1}]
+
+
 def examples(report):
     directory = Path(report["directory"])
     for step in steps(directory):
@@ -16,12 +21,7 @@ def examples(report):
             continue
         request = step["request"]
         require_training_thinking(request.get("generation", {}).get("chat_template_kwargs", {}))
-        messages = request["messages"]
-        for message in messages:
-            if message["role"] == "assistant":
-                message["step_loss_mask"] = 0
-        target = Response.model_validate(step["accepted"]).message()
-        messages.append({**target, "step_loss_mask": 1})
+        messages = supervised_messages(request["messages"], Response.model_validate(step["accepted"]))
         metadata = {"rollout_id": report["id"], "step_index": step["step_index"], "response_source": step["source"],
                     "student_checkpoint": report["student"], "teacher_version": report["teacher_version"]}
         metadata.update({k: step[k] for k in ("reasoning_source", "content_prefix_source", "tool_calls_source")

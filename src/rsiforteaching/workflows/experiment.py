@@ -53,6 +53,10 @@ def scientific_config(config):
 def open_run(config, resume):
     if config["method"] != "base":
         require_training_thinking(config["student"])
+        if config["benchmark"].get("runner") == "appworld":
+            required(config["inference"], "python")
+            required(config["training"], "slime_path")
+            required(config["training"], "python")
     root = run_dir(config)
     if (root / "state.json").exists():
         if not resume:
@@ -68,7 +72,10 @@ def open_run(config, resume):
 
 
 def job_runner(config):
-    if config.get("benchmark", {}).get("runner", "harbor") == "alfworld":
+    runner = config.get("benchmark", {}).get("runner", "harbor")
+    if runner == "appworld":
+        from rsiforteaching.integrations.appworld import run_job
+    elif runner == "alfworld":
         from rsiforteaching.integrations.alfworld import run_job
     else:
         from rsiforteaching.integrations.harbor import run_job
@@ -83,9 +90,10 @@ async def evaluate_student(root, config, split, n, checkpoint):
         result = read_evaluation(path)
         if result["student"] != checkpoint:
             raise ValueError("Existing evaluation used another checkpoint")
-        return result
+        if config["benchmark"].get("runner") != "appworld":
+            return result
     reports = await run_job(root, config, split, n)
-    result = {**evaluation(reports, checkpoint), "split": split, "round": n}
+    result = {**evaluation(reports, checkpoint, benchmark=config["benchmark"], split=split), "split": split, "round": n}
     write(path, result)
     return result
 
@@ -148,7 +156,7 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 publish_ready = True
             elif stage == "teaching":
                 reports = await run_teaching(root, config, n, service, current)
-                if config["benchmark"].get("runner") == "alfworld":
+                if config["benchmark"].get("runner") in ("alfworld", "appworld"):
                     print(f"Teaching finished: {len(reports)} tasks, {sum(r['task_success'] for r in reports)} successful", flush=True)
                 update(root, stage="export")
             elif stage == "export":
