@@ -1,9 +1,70 @@
-"""Paired Dev evidence with a bounded prompt footprint. Never read verifier tests or solutions."""
+"""Teaching, exported supervision and paired Dev evidence for student learning."""
 import json
 from collections import Counter, defaultdict
+from math import ceil
 from pathlib import Path
 
+from rsiforteaching.evaluation.metrics import SOURCES
 from rsiforteaching.state import read, rows
+
+
+def _intervention_rate(counts):
+    total = counts.total()
+    return (counts["teacher_act"] + counts["revise"]) / total if total else None
+
+
+def summarize_interaction(root, n):
+    tasks = successful = proposals = 0
+    accepted = Counter(dict.fromkeys(SOURCES, 0))
+    issues = Counter(generation_limit=0, format=0)
+    for path in (root / "rollouts").glob("*/result.json"):
+        if path.with_name("failure.json").exists():
+            continue
+        report = read(path)
+        if report["phase"] != "teaching" or report["round"] != n or report.get("task_success") is None:
+            continue
+        tasks += 1
+        successful += int(report["task_success"])
+        for event in rows(path.with_name("trajectory.jsonl")):
+            if (event["event"] == "decision" and event.get("accepted") is not None
+                    and not event.get("issue") and event["source"] in SOURCES):
+                accepted[event["source"]] += 1
+        for item in rows(path.with_name("teaching_log.jsonl")):
+            if proposal := item.get("proposal"):
+                proposals += 1
+                if kind := proposal.get("issue_kind"):
+                    issues[kind] += 1
+    return dict(tasks=tasks, successful_tasks=successful, success_rate=successful / tasks if tasks else None,
+                accepted_steps=dict(accepted), intervention_rate=_intervention_rate(accepted),
+                student_proposals=proposals, proposal_issues=dict(issues))
+
+
+def summarize_sft_data(data):
+    path = Path(data["path"])
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    lengths = defaultdict(list)
+    versions = defaultdict(Counter)
+    for sample in rows(path):
+        target = sample["messages"][-1]
+        if target["role"] != "assistant" or target.get("step_loss_mask") != 1:
+            raise ValueError(f"Missing current assistant target in {path}")
+        metadata = sample["metadata"]
+        source = metadata["response_source"]
+        lengths[source].append(len((target.get("reasoning_content") or "").strip()))
+        versions[str(metadata["teacher_version"])][source] += 1
+    samples = sum(map(len, lengths.values()))
+    if samples != data["samples"]:
+        raise ValueError(f"{path}: expected {data['samples']} exported samples, found {samples}")
+    by_source = {}
+    for source, sizes in lengths.items():
+        sizes.sort()
+        count, total = len(sizes), sum(sizes)
+        by_source[source] = dict(count=count, fraction=count / samples, reasoning_chars_total=total,
+                                 reasoning_chars_mean=total / count, reasoning_chars_p95=sizes[ceil(0.95 * count) - 1])
+    by_version = {version: dict(count=counts.total(), by_source=dict(counts), intervention_rate=_intervention_rate(counts))
+                  for version, counts in versions.items()}
+    return dict(pool=data["pool"], samples=samples, by_source=by_source, by_teacher_version=by_version)
 
 
 def clip(value, limit):

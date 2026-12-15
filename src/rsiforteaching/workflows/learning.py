@@ -16,7 +16,8 @@ class TeacherLearning:
         self.root, self.config, self.memory = root, config, Memory(root)
         settings = config["learning"]
         self.batch = settings["batch"]
-        if min(self.batch, settings["reflection_concurrency"]) < 1 or settings["corrections"] < 0:
+        if (min(self.batch, settings["reflection_concurrency"]) < 1
+                or min(settings["corrections"], settings.get("budget_corrections", 2)) < 0):
             raise ValueError("Invalid teacher learning limits")
         self.capacity = asyncio.Semaphore(settings["reflection_concurrency"])
         self.pending = []

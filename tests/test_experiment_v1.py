@@ -3,15 +3,46 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import yaml
+
 from rsiforteaching.attempts import current_attempt
 from rsiforteaching.config import load_config
 from rsiforteaching.integrations.slime import train_student
+from rsiforteaching.teacher.harness import teaching_view
+from rsiforteaching.teacher.skills import load_skills
+from rsiforteaching.workflows.experiment import open_run, scientific_config
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class ExperimentV1Test(unittest.IsolatedAsyncioTestCase):
+    def test_frozen_seed_and_resume(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            seed = directory / "source/skills"
+            seed.mkdir(parents=True)
+            (seed / "rule.md").write_text("frozen", encoding="utf8")
+            local = directory / "local.yaml"
+            local.write_text(yaml.safe_dump(dict(output_root=tmp, student=dict(model_path=tmp),
+                             teacher=dict(seed_skills_dir="$SOURCE_RUN/skills"))), encoding="utf8")
+            with patch.dict("os.environ", SOURCE_RUN=str(seed.parent)):
+                cfg = load_config(ROOT / "configs/experiments/alfworld-gpt-4B.yaml", "static_teaching", local)
+            self.assertEqual(cfg["teacher"]["seed_skills_dir"], str(seed.resolve()))
+            root = open_run(cfg, False)
+            (seed / "rule.md").write_text("changed", encoding="utf8")
+            view = teaching_view(open_run(cfg, True), cfg, "static_teaching")
+            self.assertEqual((view["version"], view["skills"], view["history"]), (0, {"rule.md": "frozen"}, []))
+            cfg["name"] = "default-seed"
+            cfg["teacher"].pop("seed_skills_dir")
+            cfg["learning"].pop("budget_corrections")
+            defaults = scientific_config(cfg)
+            self.assertIsNone(defaults["teacher"]["seed_skills_dir"])
+            self.assertEqual(defaults["learning"]["budget_corrections"], 2)
+            self.assertNotIn("seed_skills_dir", cfg["teacher"])
+            self.assertNotIn("budget_corrections", cfg["learning"])
+            self.assertIn("teaching/SKILL.md", load_skills(open_run(cfg, False), 0))
+
     def test_configs_and_deployment_overlay(self):
         for domain, version in [("swebench", "Verified"), ("terminalbench", "2.1")]:
             for size in ("0.8B", "4B"):

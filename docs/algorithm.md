@@ -16,5 +16,5 @@ Ours 在每条有教学过程的 Trial END 后提交 Reflection，成功与失�
 | 旧文件无标签 | ✓ | ✓ | ✓ |
 
 Teacher 可自由重组文件，创建或编辑后的最终内容须带合法 stage。容量上限按所有文件含头部的总字符数计算。
-Teaching 和 Reflection 都在字符预算内读取区间 (memory_after, memory_through]。有效 no-op（包括容量超限后保留旧版）也推进消费位置，所有经验仍保存在磁盘。Evolution 继续取得截至消费位置的近期历史、本次全部新经验及修改摘要。
+Teaching 和 Reflection 都在字符预算内读取区间 (memory_after, memory_through]。Evolution 继续取得截至消费位置的近期历史、本次全部新经验及修改摘要。普通纠正用完后，只有超预算的候选可再压缩，默认最多两次。教师主动保留原策略或快反馈最终超限时推进消费位置。轮末学生学习反馈最终超限时停在 feedback，保留原版和未消费经验，恢复后重试同一区间。
 ALFWorld 冻结每批的版本和上下界，批间演化后历史可以为空。恢复旧批次时缺失的下界按零处理。

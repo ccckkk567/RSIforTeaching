@@ -69,7 +69,14 @@ def edited_text(original, op):
 
 
 class SkillBudgetExceeded(ValueError):
-    pass
+    def __init__(self, candidate_chars, limit, candidate_files):
+        self.candidate_chars = candidate_chars
+        self.limit = limit
+        self.excess_chars = candidate_chars - limit
+        self.candidate_files = candidate_files
+        super().__init__(f"Candidate skills total {candidate_chars} characters, limit {limit}. "
+                         f"Reduce by at least {self.excess_chars} characters and return a complete update "
+                         "against the original snapshot.")
 
 
 def apply_update(root, version, change, max_chars=None):
@@ -107,9 +114,10 @@ def apply_update(root, version, change, max_chars=None):
             if operation != "delete" and skill_stage(path.read_text(encoding="utf-8")) not in STAGES:
                 raise ValueError(f"{path.relative_to(skills.resolve()).as_posix()}: add a YAML header with stage teaching, reflection or evolution")
         if max_chars is not None:
-            size = sum(len(p.read_text(encoding="utf-8")) for p in skills.rglob("*") if p.is_file())
+            files = {p.relative_to(skills).as_posix(): len(p.read_text(encoding="utf-8"))
+                     for p in skills.rglob("*") if p.is_file()}
+            size = sum(files.values())
             if size > max_chars:
-                raise SkillBudgetExceeded(f"Candidate skills total {size} characters, limit {max_chars}. "
-                                          "Merge, shorten or delete existing rules.")
+                raise SkillBudgetExceeded(size, max_chars, files)
         candidate.rename(snapshot(root, version + 1).parent)
     return version + 1

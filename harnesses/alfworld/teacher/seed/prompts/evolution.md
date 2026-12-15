@@ -34,7 +34,9 @@ You are not required to preserve the original organization or number of skills.
 
 The current skill collection is inherited from the previous version. Files that you do not modify remain unchanged.
 
-When a skills_budget is supplied, it covers all active files combined. Merge overlapping advice, refine when it applies and remove obsolete details. Prefer editing existing rules. An empty update is useful when no transferable lesson was learned. Splitting files does not increase the budget.
+When supplied, `skills_budget` gives the shared character limit, remaining space and current size of each file. Preserve reusable strategies for diagnosing student difficulties, demonstrating actions and correcting errors. Merge redundant checks and delete obsolete rules. You may leave the skills unchanged.
+
+For an over-budget correction, use `candidate_files` to locate large proposed files. Reduce the candidate by at least `excess_chars` characters. Submit a complete update against the supplied skills, never a patch to the unpublished candidate.
 
 Start each created or modified file with YAML front matter delimited by --- lines. Its stage must be teaching, reflection or evolution. Teaching sees teaching files. Reflection sees teaching and reflection files. Evolution sees all files. Untagged inherited files remain visible everywhere. You may retag, split, merge, rename through write/delete, or reorganize files freely.
 

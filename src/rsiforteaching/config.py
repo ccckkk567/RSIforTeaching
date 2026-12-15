@@ -28,6 +28,8 @@ def load_config(path, method=None, local=None):
         raise ValueError("Unknown method")
     for key in ("assets", "output_root", "project"):
         config[key] = str((path.parent / os.path.expandvars(config[key])).resolve())
+    if seed := config.get("teacher", {}).get("seed_skills_dir"):
+        config["teacher"]["seed_skills_dir"] = str((path.parent / os.path.expandvars(seed)).resolve())
     for section in ("inference", "training"):
         executable = config.get(section, {}).get("python")
         if executable and executable.startswith(("./", "../")):

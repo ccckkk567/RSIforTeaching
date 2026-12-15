@@ -29,6 +29,7 @@ student:
     presence_penalty: 0.0
 
 teacher:
+  seed_skills_dir: null
   evolution_max_tokens: 32768
   model: moonshotai/Kimi-K3.1-Pro:peft:262144
   renderer: null
@@ -65,6 +66,7 @@ learning:
   history_chars: 10000
   input_chars: null
   corrections: 1
+  budget_corrections: 2
 
 inference:
   python: null

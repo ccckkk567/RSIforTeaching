@@ -6,6 +6,7 @@ import yaml
 from rsiforteaching.attempts import attempt
 from rsiforteaching.config import required, run_dir
 from rsiforteaching.data.dataset import export_sft_dataset
+from rsiforteaching.evaluation.feedback import diagnostics, summarize_interaction, summarize_sft_data
 from rsiforteaching.evaluation.metrics import evaluation, read_evaluation, require_valid_report, summarize
 from rsiforteaching.integrations.service import StudentService
 from rsiforteaching.integrations.slime import train_student
@@ -26,7 +27,11 @@ def initialize(root, config):
     if config["rounds"] < 1:
         raise ValueError("rounds must be positive")
     if config["method"] in ("ours", "static_teaching"):
-        shutil.copytree(Path(config["assets"]) / "teacher/seed/skills", snapshot(root, 0), dirs_exist_ok=True)
+        seed = config.get("teacher", {}).get("seed_skills_dir")
+        source = Path(seed) if seed is not None else Path(config["assets"]) / "teacher/seed/skills"
+        if seed is not None and (not seed or not source.is_dir() or not any(p.is_file() for p in source.rglob("*"))):
+            raise ValueError(f"Expected a nonempty teacher.seed_skills_dir: {seed!r}")
+        shutil.copytree(source, snapshot(root, 0), dirs_exist_ok=True)
     (root / "config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
     write(root / "state.json", {"method": config["method"], "student": model, "round": 0, "stage": "baseline",
           "version": 0, "reflections": 0, "consumed_reflections": 0, "consumed_memory": 0, "previous_dev": None})
@@ -34,6 +39,8 @@ def initialize(root, config):
 
 def scientific_config(config):
     result = config.copy()
+    result["learning"] = {"budget_corrections": 2, **config.get("learning", {})}
+    result["teacher"] = {"seed_skills_dir": None, **config.get("teacher", {})}
     for section, fields in (("tracking", ("mode", "project", "workspace")), ("inference", ("startup_timeout",))):
         values = {k: v for k, v in config.get(section, {}).items() if k not in fields}
         if values or section != "tracking":
@@ -176,8 +183,9 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 versions = sorted({s["teacher_version"] for s in data["sources"] if s["teacher_version"] is not None})
                 feedback = {"round": n, "before": dev(state["previous_dev"]), "after": dev(n),
                             "training": read(checkpoint_path), "dataset": data, "teacher_versions": versions}
+                feedback["teaching_summary"] = {"interaction": summarize_interaction(root, n),
+                                                "sft_data": summarize_sft_data(data)}
                 if "dev_feedback_case_limit" in config["learning"]:
-                    from rsiforteaching.evaluation.feedback import diagnostics
                     feedback["diagnostics"] = diagnostics(feedback["before"], feedback["after"],
                         config["benchmark"]["splits"]["dev"], config["learning"]["dev_feedback_case_limit"],
                         config["learning"]["dev_feedback_max_chars"])

@@ -35,9 +35,9 @@ Use the available evidence to understand the teaching process and identify lesso
 
 For `student_learning`, reflect on the student's independent development evaluations before and after training, together with the supplied training information, dataset information, and associated teacher versions.
 
-Consider what the observed changes in student performance may reveal about the learning value of previous teaching experiences and the student's evolving capabilities.
+Use `teaching_summary.interaction` to examine this round's teaching, including failed tasks and student proposal issues. Compare it with `teaching_summary.sft_data`, which describes the exported targets and may include earlier rounds. Sample counts and explanation lengths in characters do not measure tokens used or gradient contributions.
 
-Distinguish successful assisted task execution from learning that transfers to independent task performance.
+Compare newly solved tasks, regressions and persistent failures on independent evaluation. Distinguish assisted success from independent learning. With mixed teacher versions, a Dev change cannot isolate the effect of one version. Suggest a concrete teaching adjustment to try next round when supported, or keep the current approach if evidence is insufficient.
 
 Base your conclusions on the supplied evidence. Treat possible explanations and untested improvements as hypotheses rather than established causal findings.
 
