@@ -77,6 +77,10 @@ if [[ $method == expert ]]; then
     exit 0
 fi
 if (( ${#GPU_MODULES[@]} )); then module load "${GPU_MODULES[@]}"; fi
+export RSI_ORION_JIT_TMP="$TMPDIR"
+export SGLANG_CACHE_DIR="$XDG_CACHE_HOME/sglang"
+export SGLANG_JIT_CACHE_DIR="$SGLANG_CACHE_DIR/jit"
+mkdir -p "$SGLANG_JIT_CACHE_DIR"
 if [[ $method != base ]]; then
     base=$("${cli[@]}" path "${args[@]}" --method base)
     if [[ $method == expert_sft ]]; then
