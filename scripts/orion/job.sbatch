@@ -20,7 +20,7 @@ case "$target" in
     alf08|alf4|alfworld|manifests|download)
         bench=alfworld
         CONTROL=${ALF_CONTROL:-$WORK/envs/alfworld} ;;
-    app4|appworld|all) bench=appworld ;;
+    app08|app4|appworld|all) bench=appworld ;;
     *) exit 2 ;;
 esac
 python="$CONTROL/bin/python"
@@ -49,7 +49,7 @@ if [[ $method == prepare ]]; then
 fi
 
 student=qwen3.5-4B
-if [[ $target == alf08 ]]; then student=qwen3.5-0.8B; fi
+if [[ $target == alf08 || $target == app08 ]]; then student=qwen3.5-0.8B; fi
 local_yaml="$TMPDIR/local.yaml"
 "$python" scripts/orion/local_settings.py "$bench" "$root" "$local_yaml"
 args=(--config "configs/experiments/$bench-formal.yaml" --local "$local_yaml" --student "$student" --seed 42)

@@ -1,11 +1,12 @@
 # Orion v1.2 正式实验
 
-直接运行三组正式 Base。每组的 Feedback 与独立 Dev 都完成后，由操作端查看简报，按组放行。Base 末尾与训练 R3-E2 各做一次 Test。不要用 Test 选择权重或决定放行。
+直接运行四组正式 Base。每组的 Feedback 与独立 Dev 都完成后，由操作端查看简报，按组放行。Base 末尾与训练 R3-E2 各做一次 Test。不要用 Test 选择权重或决定放行。
 
 | 组 | 学生 | 教学 A × 3 | Feedback | 独立 Dev | Test |
 | --- | --- | ---: | ---: | ---: | ---: |
 | alf08 | Qwen3.5-0.8B | 128 × 3 | 96 | 140 | 134 |
 | alf4 | Qwen3.5-4B | 128 × 3 | 96 | 140 | 134 |
+| app08 | Qwen3.5-0.8B | 72 × 3 | 18 | 57 | 168 |
 | app4 | Qwen3.5-4B | 72 × 3 | 18 | 57 | 168 |
 
 两份配置为 [ALFWorld](../configs/experiments/alfworld-formal.yaml) 和 [AppWorld](../configs/experiments/appworld-formal.yaml)。每轮从固定 A 开始，顺序种子依次为 42、43、44。训练 seed 始终是 42。只有 Ours 使用相邻两轮 Feedback 做慢反馈，保留 R3 慢更新。独立 Dev、Test 都不参与学习。
@@ -30,7 +31,7 @@ ls configs/local/
 grep -E 'bind|PYTHONPATH|slime.sif' "$WORK/scripts/training-python"
 ```
 
-核对训练启动器绑定 WORK、模型链接目标所在的共享缓存，以及仓库 src 和 Slime checkout。两个容器目录沿用现场路径。参考版本为 Slime e3b669fd1919，训练前核对 train.py 的周期保存、actor.py 的零基 HF 导出及 model.py 在 step 后调用 zero_grad 的语义。单 GPU、TP=1、单 rank。预留约 320 GB 保存 54 份 BF16 HF 权重，另留 Megatron 状态和轨迹空间。
+核对训练启动器绑定 WORK、模型链接目标所在的共享缓存，以及仓库 src 和 Slime checkout。两个容器目录沿用现场路径。参考版本为 Slime e3b669fd1919，训练前核对 train.py 的周期保存、actor.py 的零基 HF 导出及 model.py 在 step 后调用 zero_grad 的语义。单 GPU、TP=1、单 rank。预留约 350 GB 保存 72 份 BF16 HF 权重，另留 Megatron 状态和轨迹空间。
 
 [作业脚本](../scripts/orion/job.sbatch) 读取 configs/local/appworld.yaml 和 alfworld.yaml。缺后者时复用 alfworld-4B.yaml，并从两个旧尺寸 YAML 合并 model_paths。检查两组解释器、Slime 目录、模型路径和 ALFWORLD_DATA，保留现场运行参数。脚本只在作业临时目录生成覆盖文件，统一使用 $WORK/outputs/rsi-v1.2。不要使用原先默认 Kimi 的外部 run.sbatch。
 
@@ -56,15 +57,17 @@ sbatch -A "$ACCOUNT" -p ioqueue -N 1 -n 1 -c 8 -t 12:00:00 -J world -o "$WORK/lo
 sbatch -A "$ACCOUNT" -p ioqueue -N 1 -n 1 -c 4 -t 04:00:00 -J control -o "$WORK/logs/%x-%j.out" scripts/appworld/setup.sbatch control
 ```
 
-## 2. 三组 R0
+## 2. 四组 R0 与两套 Expert 采集
 
-确认准备作业成功后执行。Base 不需要 Azure 凭据。
+确认准备成功，且已按第 3 节配置 Azure Key 后执行。start 并行提交 4 个 GPU Base 和两个三轮 CPU 数组。只有采集调用付费 API。每个环境共用 4B tokenizer 和一套示范。可用 EXPERT_PARALLEL 限制每个数组并发。
 
 ```bash
-bash scripts/orion/submit.sh r0 alf08 alf4 app4
+bash scripts/orion/submit.sh start alf08 alf4 app08 app4
 squeue -u "$USER"
 grep '^R0 ' "$LOG"/rsi-*-base-*.out
 ```
+
+也可以分开提交。仅运行 Base 用 `bash scripts/orion/submit.sh r0 alf08 alf4 app08 app4`，仅采集用 `bash scripts/orion/submit.sh expert alfworld appworld`。后续 release 复用活动数组或完成的采集，只补缺失轮次。
 
 简报逐池列出题数、成功率及出现各类情况的任务数和比例。first_generation_limit 取第一个 decision，any_generation_limit 和 format 取任一 decision 的 issue_kind，context_limit 取 agent.stop，repeated_action 表示同题执行过完全相同的去首尾空白动作。重复本身不判错。关注 0.8B 首步大面积截断、服务报错与 worker 失败。低分本身可以放行。Test 留在 Base，简报不显示 Test。
 
@@ -80,17 +83,17 @@ grep '^R0 ' "$LOG"/rsi-*-base-*.out
 提交时无需 export 密钥。Static、Ours 和需要补采的 Expert 作业在计算节点按名称读取 Azure Key，不执行凭据文件内的命令。全部放行时执行
 
 ```bash
-bash scripts/orion/submit.sh release alf08 alf4 app4
+bash scripts/orion/submit.sh release alf08 alf4 app08 app4
 ```
 
 分批时按实际确认情况分别执行。
 
 ```bash
 bash scripts/orion/submit.sh release alf4 app4
-bash scripts/orion/submit.sh release alf08
+bash scripts/orion/submit.sh release alf08 app08
 ```
 
-Static 和 Ours 各自启动。每个环境提交一次三轮 CPU 数组，两个 ALFWorld 尺寸复用同一数组。Expert GPU 仅通过 afterok 等待本环境数组。已完成轮次的 ready 文件指向 collection.json。不要删除日志目录内的提交记录。默认 CPU 使用 ioqueue 8 核 24 小时，GPU 使用 testqueue 16 核单卡 18 小时。超过时限时可在提交前设置 GPU_QUEUE=h200p 和 GPU_TIME=72:00:00。CPU_QUEUE、CPU_TIME、CPU_CPUS、GPU_CPUS 同样可调。
+Static 和 Ours 各自启动。每个环境提交一次三轮 CPU 数组，同一环境的两个尺寸复用同一数组。Expert GPU 仅通过 afterok 等待本环境数组。已完成轮次的 ready 文件指向 collection.json。不要删除日志目录内的提交记录。默认 CPU 使用 ioqueue 8 核 24 小时，GPU 使用 testqueue,h200p 双分区 16 核单卡，Base 默认 6 小时，训练默认 18 小时。超过时限时可在提交前设置 GPU_QUEUE=h200p 和 GPU_TIME=72:00:00。CPU_QUEUE、CPU_TIME、CPU_CPUS、GPU_CPUS 同样可调。
 
 首次提交前按配额设置 EXPERT_PARALLEL、TEACH_CONCURRENCY、REFLECTION_CONCURRENCY，默认数组并发 3，教学并发 4/2，反思并发 2/1。不要改变学习 batch。恢复时沿用相同设置。查看 HTTP 400/429、时延、评分、显存和训练日志。首次出现 student_learning 和 evolution 时核对 high、32768，其他阶段为 medium、16384。限流持续时减少同时运行的作业。不要自动降预算。
 
@@ -114,6 +117,6 @@ bash scripts/orion/submit.sh retry alf4 expert_sft
 bash scripts/orion/submit.sh collect
 ```
 
-完成后查看 $WORK/outputs/rsi-v1.2/results 下的 summary.json 主表、runs.csv、rounds.csv、evaluations.csv 和 costs.csv。完整矩阵应有 12 个 Run、27 次 SFT、54 份 HF、2952 次逻辑教学、2568 次实际教学采集、7214 条去重评测、132/9 次快慢演化。核对作业日志中有无跳过的异常目录。各 Run 的 R0 曲线引用保留，原始评测按来源、池和轮次去重。费用按 cost_source 计一次，consumers 列出使用者。无真实单价时只报用量。缺失用量和缺失的 sacct 分配时长留空。
+完成后查看 $WORK/outputs/rsi-v1.2/results 下的 summary.json 主表、runs.csv、rounds.csv、evaluations.csv 和 costs.csv。完整矩阵应有 16 个 Run、36 次 SFT、72 份 HF、3600 次逻辑教学、3000 次实际教学采集、8636 条去重评测、168/12 次快慢演化。核对作业日志中有无跳过的异常目录。各 Run 的 R0 曲线引用保留，原始评测按来源、池和轮次去重。费用按 cost_source 计一次，consumers 列出使用者。无真实单价时只报用量。缺失用量和缺失的 sacct 分配时长留空。
 
 supervised_target_tokens 在主控用模板全量长度减去生成前缀长度，按一次遍历统计。consumed_supervised_tokens 来自训练中实际参与 loss 的 mask。consumption.jsonl 按 rollout 记录消费、更新和负对数似然，恢复时同一编号取最后一次，loss 按监督 token 加权。dropped_samples 是名义样本位差额。GPU 分配秒数来自 sacct，训练秒数来自各次 Slime 进程计时，遇到缺失的结束记录留空。

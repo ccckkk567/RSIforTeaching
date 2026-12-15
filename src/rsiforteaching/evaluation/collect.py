@@ -204,7 +204,8 @@ def collect(root, out=None):
             except (OSError, ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError) as error:
                 print(f"{file.parent}: {error}", file=sys.stderr)
 
-    consumers = {}
+    # CPU collections can incur costs before any student Run is released.
+    consumers = {p.resolve(): [] for p in sorted((base / "_expert").glob("*/seed-*/round_*")) if p.is_dir()}
     for row in tables["runs"]:
         if row["expert_root"]:
             for directory in sorted(Path(row["expert_root"]).glob("round_*")):
@@ -223,12 +224,16 @@ def collect(root, out=None):
             source = Path(row["shared_from"] or base / row["run_id"]).resolve()
             raw[source, row["split"], row["source_round"]] = row["total"]
         rounds = tables["rounds"]
+        collected = {(r["cost_source"], r["round"]): r["teaching_total"] for r in rounds if r["cost_source"]}
+        for directory in consumers:
+            if (directory / "collection.json").is_file():
+                info = read(directory / "collection.json")
+                collected[str(directory), info["round"]] = info["total"]
         write(output / "summary.json", dict(main=main, evaluation_tasks=sum(raw.values()),
               fast_evolutions=sum(r["fast"] for r in rounds), slow_evolutions=sum(r["slow"] for r in rounds),
               hf_exports=sum(bool(r[k]) for r in rounds for k in ("E1_path", "E2_path")),
               logical_teaching=sum(r["teaching_total"] for r in tables["rounds"]),
-              collected_teaching=sum({(r["cost_source"], r["round"]): r["teaching_total"]
-                                      for r in tables["rounds"] if r["cost_source"]}.values()),
+              collected_teaching=sum(collected.values()),
               sft_rounds=sum(bool(r["E2_path"]) for r in tables["rounds"])))
     for name, fields in COLUMNS.items():
         with (output / f"{name}.csv").open("w", encoding="utf8", newline="") as stream:

@@ -11,13 +11,13 @@ log="$WORK/logs/rsi-v1.2"
 mkdir -p "$log"
 exec 9>"$log/submit.lock"
 flock -n 9 || { echo "Another submission is in progress" >&2; exit 1; }
-action=${1:?Specify prepare, r0, release, resume, retry, or collect}
+action=${1:?Specify prepare, start, r0, expert, release, resume, retry, or collect}
 shift
 
 group() {
     case "$1" in
         alf08|alf4) bench=alfworld ;;
-        app4) bench=appworld ;;
+        app08|app4) bench=appworld ;;
         *) echo "Unknown group: $1" >&2; exit 2 ;;
     esac
 }
@@ -27,7 +27,9 @@ submit() {
     shift 4
     local opts=() job output="$log/%x-%j.out"
     if [[ $resources == gpu ]]; then
-        opts=(-p "${GPU_QUEUE:-testqueue}" -t "${GPU_TIME:-18:00:00}" --gres=gpu:1 -c "${GPU_CPUS:-16}")
+        local limit=18:00:00
+        if [[ $method == base ]]; then limit=06:00:00; fi
+        opts=(-p "${GPU_QUEUE:-testqueue,h200p}" -t "${GPU_TIME:-$limit}" --gres=gpu:1 -c "${GPU_CPUS:-16}")
     else
         opts=(-p "${CPU_QUEUE:-ioqueue}" -t "${CPU_TIME:-24:00:00}" -c "${CPU_CPUS:-8}")
     fi
@@ -59,7 +61,9 @@ expert_dependency() {
         dependency=$(<"$id")
         local active
         active=$(squeue -h -j "$dependency" -o %A 2>/dev/null || sacct -Xn -j "$dependency" -o State -P)
-        if [[ $active =~ ^[0-9] || $active == *RUNNING* || $active == *PENDING* || $active == *COMPLETING* ]]; then
+        if [[ $active =~ ^[[:space:]]*[0-9] || $active == *RUNNING* || $active == *PENDING* || $active == *COMPLETING* ]]; then
+            submitted[$bench]=$dependency
+            echo "Reusing $bench Expert array $dependency"
             return
         fi
         dependency=
@@ -89,7 +93,13 @@ case "$action" in
         [[ $# == 0 || ${1:-} == download ]] || exit 2
         submit prepare cpu prepare "${1:-manifests}" ;;
     collect) submit collect cpu collect all ;;
-    r0|release)
+    expert)
+        (( $# > 0 )) || exit 2
+        for bench in "$@"; do
+            [[ $bench == alfworld || $bench == appworld ]] || { echo "Expected alfworld or appworld" >&2; exit 2; }
+        done
+        for bench in "$@"; do expert_dependency; done ;;
+    start|r0|release)
         (( $# > 0 )) || exit 2
         for g in "$@"; do group "$g"; done
         for g in "$@"; do
@@ -102,7 +112,10 @@ case "$action" in
                 fi
                 launch "$g" "$m"
             done
-        done ;;
+        done
+        if [[ $action == start ]]; then
+            for g in "$@"; do group "$g"; expert_dependency; done
+        fi ;;
     resume|retry)
         args=()
         if [[ $action == resume ]]; then args+=(--resume); fi
