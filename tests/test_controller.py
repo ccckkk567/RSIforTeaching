@@ -18,6 +18,10 @@ from rsiforteaching.teacher.harness import Teacher
 from rsiforteaching.teacher.inputs import teacher_reply_view
 
 
+def message(phase, *parts):
+    return {"type": "message", "phase": phase, "content": [{"type": "output_text", "text": s} for s in parts]}
+
+
 class ControllerTest(unittest.IsolatedAsyncioTestCase):
     def test_visible_text_and_function_calls(self):
         for text in ('{"summary":"keep </think>"}', 'print("<think>")'):
@@ -48,6 +52,17 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(limited.response)
         self.assertIn("output", teacher_reply_view(limited.model_dump())["raw"])
 
+        progress = message("commentary", '{"decision":"student_act","reason":"progress only"}')
+        self.assertEqual(parse_reply(dict(data, output=[progress]), 0).issue_kind, "format")
+        for phase in (None, "commentary", "final_answer"):
+            with self.subTest(phase=phase):
+                items = [progress, message(phase, "<think>In", "spect</think>"), output[-1]]
+                parsed = parse_reply(dict(data, output=items), 0)
+                self.assertEqual(parsed.response, reply.response)
+                self.assertEqual(parsed.raw["output"], items)
+        plain = parse_reply(dict(data, output=[progress, output[-1]]), 0)
+        self.assertEqual(plain.response, Response(tool_calls=reply.response.tool_calls))
+
     async def test_explicit_demonstrations(self):
         cfg = load_config("configs/experiments/alfworld-gpt-4B.yaml")
         req = build_request([{"role": "system", "content": "One action"}, {"role": "user", "content": "Find a mug"}],
@@ -58,9 +73,13 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
             root = Path(tmp)
             self.addCleanup(current_attempt.reset, current_attempt.set(root))
             teacher = Teacher(root, cfg, dict(version=0, skills={}, history=[]), 1, "example")
-            send.return_value = Reply(response=Response(content="<think>Check the room</think>\nlook"))
+            progress = message("commentary", "I will inspect the room.")
+            def final(text):
+                return parse_reply(dict(status="completed", output=[progress, message("final_answer", text)]), 0)
+            send.return_value = final("<think>Check the room</think>\nlook")
             expert = await choose("expert_sft", req, None, teacher)
             self.assertEqual(expert.accepted, target)
+            self.assertEqual(expert.private["expert"]["raw"]["output"][0], progress)
             self.assertIn("<think>", send.await_args.args[1][0]["content"])
             self.assertEqual(req.model_dump(), original)
             send.return_value = Reply(response=Response(content="look"))
@@ -68,7 +87,7 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
             for reasoning in ("Check the room", "", "<think>extra</think>"):
                 decision = dict(decision="teacher_act", reason="PRIVATE",
                                 task_response=dict(reasoning=reasoning, content="look"))
-                send.return_value = Reply(response=Response(content=json.dumps(decision)))
+                send.return_value = final(json.dumps(decision))
                 selected = await choose("ours", req, None, teacher)
                 if reasoning == target.reasoning:
                     self.assertEqual(selected.accepted, expert.accepted)
@@ -76,6 +95,61 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual(selected.issue_kind, "format")
                     self.assertIsNone(selected.accepted)
+            student = AsyncMock()
+            student.generate.return_value = Reply(issue="bad draft", issue_kind="format")
+            send.side_effect = [final('{"decision":"student_act","reason":"try"}'),
+                                final(json.dumps(dict(decision="revise", reason="PRIVATE", task_response=target.model_dump())))]
+            revised = await choose("ours", req, student, teacher)
+            self.assertEqual(revised.accepted, expert.accepted)
+            self.assertEqual(revised.proposal.issue, "bad draft")
+            self.assertIsNone(list(rows(root / "teacher_calls.jsonl"))[-1]["issue_kind"])
+
+    async def test_invalid_teaching_calls(self):
+        for model, text in (("gpt", "invalid JSON"), ("gpt", '{"decision":"accept","reason":"wrong phase"}'),
+                            ("gpt", '{"decision":"teacher_act","reason":"private","task_response":{"content":"look"}}'),
+                            ("pilot", '{"decision":"teacher_act","reason":"private"}'),
+                            ("pilot", '{"decision":"teacher_act","reason":"private","task_response":{"content":42}}')):
+            with self.subTest(model=model, text=text), TemporaryDirectory() as tmp:
+                cfg = load_config(f"configs/experiments/alfworld-{model}-4B.yaml")
+                req = build_request([], cfg["student"], tools=[])
+                root = Path(tmp)
+                self.addCleanup(current_attempt.reset, current_attempt.set(root))
+                teacher = Teacher(root, cfg, dict(version=0, skills={}, history=[]), 1, "example")
+                with patch("rsiforteaching.teacher.harness.generate", return_value=Reply(response=Response(content=text))):
+                    selected = await choose("ours", req, None, teacher)
+                call, = rows(root / "teacher_calls.jsonl")
+                self.assertEqual(selected.issue_kind, "format")
+                self.assertIsNone(selected.accepted)
+                self.assertEqual(teacher.session, [])
+                for item in (selected.private["pre"], call):
+                    self.assertEqual(item["issue_kind"], "format")
+                    self.assertTrue(item["issue"])
+
+    async def test_failed_revision_usage(self):
+        cfg = load_config("configs/experiments/alfworld-gpt-4B.yaml")
+        req = build_request([], cfg["student"], tools=[])
+        student = AsyncMock()
+        student.generate.return_value = Reply(response=Response(content="inventory"))
+        with TemporaryDirectory() as tmp, patch("rsiforteaching.teacher.harness.generate") as send:
+            root = Path(tmp)
+            self.addCleanup(current_attempt.reset, current_attempt.set(root))
+            teacher = Teacher(root, cfg, dict(version=0, skills={}, history=[]), 1, "example")
+            send.side_effect = [
+                Reply(response=Response(content='{"decision":"student_act","reason":"try"}'), usage={"total_tokens": 11}),
+                Reply(response=Response(content='{"decision":"revise","reason":"fix","task_response":{"content":"look"}}'),
+                      usage={"total_tokens": 17})]
+            selected = await choose("ours", req, student, teacher)
+            self.assertEqual(send.await_count, 2)
+            self.assertIsNone(selected.accepted)
+            self.assertEqual(selected.issue_kind, "format")
+            calls = list(rows(root / "teacher_calls.jsonl"))
+            self.assertEqual([c["issue_kind"] for c in calls], [None, "format"])
+            self.assertEqual(sum(c["usage"]["total_tokens"] for c in calls), 28)
+            self.assertIsNone(selected.private["pre"]["issue_kind"])
+            self.assertEqual(selected.private["post"]["issue_kind"], "format")
+            Trajectory(root).decision(0, req, selected)
+            step, = rows(root / "teaching_log.jsonl")
+            self.assertEqual([step[p]["usage"]["total_tokens"] for p in ("pre", "post")], [11, 17])
 
     async def test_only_committed_actions_execute(self):
         def action(i):

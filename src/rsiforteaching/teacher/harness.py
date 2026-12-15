@@ -2,6 +2,8 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from rsiforteaching.attempts import current_attempt, utc_now
 from rsiforteaching.data.records import Response
 from rsiforteaching.integrations.teacher_provider import generate
@@ -50,7 +52,7 @@ class Teacher:
             path = Path(self.config["project"]) / "harnesses/teacher/seed/prompts" / name
         return path.read_text(encoding="utf-8")
 
-    async def call(self, purpose, messages, tools=(), **options):
+    async def call(self, purpose, messages, tools=(), *, pending_log=None, **options):
         config = self.config["teacher"]
         if purpose == "evolution":
             sampling = config["sampling"]
@@ -73,7 +75,10 @@ class Teacher:
             log["issue"] = str(error)
             raise
         finally:
-            append(directory / "teacher_calls.jsonl", log)
+            if pending_log is not None:
+                pending_log.update(log)
+            else:
+                append(directory / "teacher_calls.jsonl", log)
         return reply
 
     async def expert(self, request):
@@ -87,7 +92,7 @@ class Teacher:
                 messages.insert(0, {"role": "system", "content": instructions})
         return await self.call("expert", messages, request.tools)
 
-    async def structured(self, purpose, data, record):
+    async def structured(self, purpose, data, record, *, pending_log=None):
         protocol = self.config["interaction"][data["phase"] + "_prompt"] if purpose == "teaching" else purpose + ".md"
         system = "\n".join((self.prompts / name).read_text(encoding="utf-8") for name in ("base.md", protocol))
         if purpose == "teaching" and self.explicit:
@@ -98,8 +103,8 @@ class Teacher:
         payload = json.dumps(body, ensure_ascii=False)
         limit = self.config["learning"].get("input_chars")
         if limit is not None and len(system) + len(payload) > limit:
-            record["issue_kind"] = "context_limit"
-            raise ValueError(f"{purpose} input exceeds configured character budget")
+            record.update(issue_kind="context_limit", issue=f"{purpose} input exceeds configured character budget")
+            raise ValueError(record["issue"])
         def messages(text):
             return [{"role": "system", "content": system}, {"role": "user", "content": text}]
 
@@ -115,7 +120,7 @@ class Teacher:
                           f"final={prompt.length} input_limit={context-output} lossy={budget['lossy']}", flush=True)
                 return prompt
             options["adapt_prompt"] = adapt
-        reply = await self.call(purpose, messages(payload), **options)
+        reply = await self.call(purpose, messages(payload), pending_log=pending_log, **options)
         record.update(reply.model_dump())
         budget = record.get("input_budget", {})
         if reply.issue_kind == "context_limit" and budget.get("mode") == "unfit":
@@ -140,16 +145,30 @@ class Teacher:
         record = log[phase] = {}
         data = {"phase": phase, "request": request.model_dump(), "previous_decisions": self.session,
                 "proposal": teacher_reply_view(proposal.model_dump()) if proposal else None}
-        decision = await self.structured("teaching", data, record)
-        choices = ("student_act", "teacher_act") if phase == "pre" else ("accept", "revise")
-        if decision.get("decision") not in choices or not isinstance(decision.get("reason"), str):
-            raise ValueError(f"Invalid {phase} decision")
-        if self.explicit and decision["decision"] in ("teacher_act", "revise"):
-            task = decision["task_response"]
-            response = Response.model_validate(task)
-            if task.get("content", "").lstrip().startswith("<think>"):
-                raise ValueError("Put the explanation in task_response.reasoning only")
-            validate_demonstration(response, request.tools)
-            decision["task_response"] = response
+        pending_log = {}
+        try:
+            decision = await self.structured("teaching", data, record, pending_log=pending_log)
+            try:
+                choices = ("student_act", "teacher_act") if phase == "pre" else ("accept", "revise")
+                if decision.get("decision") not in choices or not isinstance(decision.get("reason"), str):
+                    raise ValueError(f"Invalid {phase} decision")
+                if decision["decision"] in ("teacher_act", "revise"):
+                    task = decision["task_response"]
+                    response = Response.model_validate(task)
+                    if self.explicit:
+                        if task.get("content", "").lstrip().startswith("<think>"):
+                            raise ValueError("Put the explanation in task_response.reasoning only")
+                        validate_demonstration(response, request.tools)
+                    decision["task_response"] = response
+            except (ValueError, KeyError, TypeError) as error:
+                # ValidationError's default text can include the original private payload.
+                issue = error.errors(include_input=False)[0]["msg"] if isinstance(error, ValidationError) else str(error)
+                record.update(issue_kind="format", issue=issue)
+                raise
+        finally:
+            if pending_log:
+                if record.get("issue"):
+                    pending_log.update(issue=record["issue"], issue_kind=record["issue_kind"])
+                append(current_attempt.get() / "teacher_calls.jsonl", pending_log)
         self.session.append({k: decision[k] for k in ("decision", "reason")})
         return decision

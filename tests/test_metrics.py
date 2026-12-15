@@ -49,7 +49,7 @@ class RoundMetricsTest(unittest.TestCase):
             self.assertEqual(set(one["behavior"]["fractions"].values()), {1/3})
             self.assertEqual(one["behavior"]["expert_responses"], 1)
             self.assertEqual(one["teacher_evolution"], dict(experiences=1, evolutions=1, adopted=1, no_op=0,
-                             failed=0, versions_used={"0": 2, "1": 1}))
+                             failed=0, running=0, interrupted=0, versions_used={"0": 2, "1": 1}))
             self.assertEqual(one["usage"]["teacher.teaching"], summary["usage"]["teacher.teaching"])
             self.assertEqual(one["usage"]["teacher.teaching"]["prompt_tokens"], 6)
             self.assertEqual(one["usage"]["teacher.evolution"]["calls"], 2)

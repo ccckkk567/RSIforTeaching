@@ -43,20 +43,31 @@ def prepare(messages, tools, encoding):
 
 
 def visible_response(output):
-    texts, calls = [], []
+    messages, calls = {}, []
     for item in output:
         if item.get("status") not in (None, "completed"):
             raise ValueError(f"Incomplete output item: {item['status']}")
         if item["type"] == "message":
+            texts = []
             for part in item["content"]:
                 if part["type"] != "output_text":
                     raise ValueError(f"Unexpected content: {part['type']}")
                 texts.append(part["text"])
+            messages.setdefault(item.get("phase"), []).append("".join(texts))
         elif item["type"] == "function_call":
             calls.append(ToolCall(id=item["call_id"], name=item["name"], arguments=json.loads(item["arguments"])))
         else:
             raise ValueError(f"Unexpected output: {item['type']}")
-    return Response(content="".join(texts), tool_calls=calls)
+    if "final_answer" in messages:
+        content = "".join(messages["final_answer"])
+    elif None in messages:
+        content = "".join(messages[None])
+    elif calls:
+        # A tool step may carry its explicit explanation in a commentary message.
+        content = "".join(text for text in messages.get("commentary", []) if text.lstrip().startswith("<think>"))
+    else:
+        raise ValueError("Expected a final answer or function call")
+    return Response(content=content, tool_calls=calls)
 
 
 def _issue_kind(code):
