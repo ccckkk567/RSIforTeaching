@@ -107,6 +107,8 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_teaching_calls(self):
         for model, text in (("gpt", "invalid JSON"), ("gpt", '{"decision":"accept","reason":"wrong phase"}'),
                             ("gpt", '{"decision":"teacher_act","reason":"private","task_response":{"content":"look"}}'),
+                            ("gpt", '{"decision":"teacher_act","reason":"outer",'
+                                    '"task_response":{"content":"look","reason":"PRIVATE_SENTINEL"}}'),
                             ("pilot", '{"decision":"teacher_act","reason":"private"}'),
                             ("pilot", '{"decision":"teacher_act","reason":"private","task_response":{"content":42}}')):
             with self.subTest(model=model, text=text), TemporaryDirectory() as tmp:
@@ -124,6 +126,12 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
                 for item in (selected.private["pre"], call):
                     self.assertEqual(item["issue_kind"], "format")
                     self.assertTrue(item["issue"])
+                    self.assertEqual(selected.issue, item["issue"])
+                if "PRIVATE_SENTINEL" in text:
+                    Trajectory(root).decision(0, req, selected)
+                    self.assertNotIn("PRIVATE_SENTINEL", str(call))
+                    self.assertNotIn("PRIVATE_SENTINEL", (root / "trajectory.jsonl").read_text(encoding="utf-8"))
+                    self.assertIn("PRIVATE_SENTINEL", (root / "teaching_log.jsonl").read_text(encoding="utf-8"))
 
     async def test_failed_revision_usage(self):
         cfg = load_config("configs/experiments/alfworld-gpt-4B.yaml")

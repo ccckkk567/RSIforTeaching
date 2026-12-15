@@ -32,5 +32,7 @@ async def choose(method, request, student, teacher=None):
             if phase == "post":
                 return select_reply("student", proposal, proposal, private)
         except (ValueError, KeyError, TypeError) as error:
-            kind = private.get(phase, {}).get("issue_kind") or "format"
-            return Selection(source=source, issue=str(error), issue_kind=kind, proposal=proposal, private=private)
+            record = private.get(phase, {})
+            kind = record.get("issue_kind") or "format"
+            issue = record.get("issue") or str(error)
+            return Selection(source=source, issue=issue, issue_kind=kind, proposal=proposal, private=private)
