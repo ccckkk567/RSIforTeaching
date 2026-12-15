@@ -33,7 +33,9 @@ if [[ $method == prepare ]]; then
     if (( ${#GPU_MODULES[@]} )); then module load "${GPU_MODULES[@]}"; fi
     if [[ ! -x $python ]]; then "${CONTROL_PYTHON:-python3.12}" -m venv "$CONTROL"; fi
     [[ -f $CONTROL/pyvenv.cfg ]]
-    if ! "$python" -c 'import alfworld, transformers, openai, tiktoken, pydantic; assert pydantic.VERSION.startswith("2.")'; then
+    if ! "$python" -c 'import alfworld, transformers, openai, tiktoken, pydantic, jinja2
+from packaging.version import Version
+assert pydantic.VERSION.startswith("2.") and Version(jinja2.__version__) >= Version("3.1.6")'; then
         "$python" -m pip install -e '.[azure,alfworld,tokenizer]'
     fi
     "$python" -c 'import tiktoken; tiktoken.get_encoding("o200k_base")'
