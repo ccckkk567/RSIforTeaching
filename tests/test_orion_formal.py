@@ -2,8 +2,9 @@
 import random
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from rsiforteaching.config import load_config, run_dir
 from rsiforteaching.data.dataset import export_sft_dataset
@@ -15,6 +16,7 @@ from rsiforteaching.evaluation.collect import collect
 from rsiforteaching.integrations.slime import epoch_results
 from rsiforteaching.state import append, read, rows, update, write
 from rsiforteaching.student.harness import build_request
+from rsiforteaching.training.accounting import account_update
 from rsiforteaching.workflows.experiment import _run_stages, initialize
 
 
@@ -78,6 +80,22 @@ class Formal(IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "Incompatible"):
             await _run_stages(root, cfg, "baseline", False, None)
 
+    async def test_expert_resume_concurrency(self):
+        cfg = self.config
+        cfg["method"] = "expert_sft"
+
+        async def interrupted(root, config, phase, n):
+            raise RuntimeError("interrupted")
+
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            await collect_expert(cfg, 1, interrupted)
+        cfg["teaching"]["concurrency"] = 1
+        with self.assertRaisesRegex(RuntimeError, "interrupted"):
+            await collect_expert(cfg, 1, interrupted)
+        cfg["teaching"]["max_steps"] += 1
+        with self.assertRaisesRegex(ValueError, "Changed collection configuration"):
+            await collect_expert(cfg, 1, interrupted)
+
     async def test_expert_start_and_order(self):
         cfg = self.config
         cfg["method"] = "expert_sft"
@@ -113,6 +131,23 @@ class Formal(IsolatedAsyncioTestCase):
         self.assertEqual(data["supervised_target_tokens"], 12)
         self.assertEqual([r["rollout_id"] for r in records], ["a_3", "a_1"])
         self.assertTrue(all(r["student_checkpoint"] == data["student"] for r in records))
+
+    def test_account_update(self):
+        optimizer = SimpleNamespace(step=Mock(return_value=(True, 1, 0)), zero_grad=Mock())
+        original = optimizer.step, optimizer.zero_grad
+        for i in range(2):
+            optimizer.zero_grad()
+            step = SimpleNamespace(rollout=i, index=0, samples=4, tokens=25,
+                                   nll=SimpleNamespace(item=lambda: 50.0))
+            account_update(optimizer, step, self.root)
+            if i == 0:
+                self.assertEqual(optimizer.step(), (True, 1, 0))
+            optimizer.zero_grad()
+            self.assertEqual((optimizer.step, optimizer.zero_grad), original)
+        records = list(rows(self.root / "consumption.jsonl"))
+        self.assertEqual([r["updated"] for r in records], [True, False])
+        self.assertEqual(sum(r["tokens"] for r in records), 50)
+        self.assertEqual(sum(r["samples"] for r in records), 8)
 
     def test_epoch_exports(self):
         for i in (30, 61):

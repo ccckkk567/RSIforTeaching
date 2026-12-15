@@ -31,11 +31,13 @@ submit() {
         if [[ $method == base ]]; then limit=06:00:00; fi
         opts=(-p "${GPU_QUEUE:-testqueue,h200p}" -t "${GPU_TIME:-$limit}" --gres=gpu:1 -c "${GPU_CPUS:-16}")
     else
-        opts=(-p "${CPU_QUEUE:-ioqueue}" -t "${CPU_TIME:-24:00:00}" -c "${CPU_CPUS:-8}")
+        local cores=8
+        if [[ $method == expert ]]; then cores=4; fi
+        opts=(-p "${CPU_QUEUE:-ioqueue}" -t "${CPU_TIME:-24:00:00}" -c "${CPU_CPUS:-$cores}")
     fi
     if [[ $method == expert ]]; then
         output="$log/%x-%A_%a.out"
-        opts+=(--array="${rounds}%${EXPERT_PARALLEL:-3}")
+        opts+=(--array="${rounds}%${EXPERT_PARALLEL:-1}")
     elif [[ $method == expert_sft && -n $dependency ]]; then
         opts+=(--dependency="afterok:$dependency" --kill-on-invalid-dep=yes)
     fi
@@ -48,29 +50,51 @@ submit() {
 }
 
 expert_dependency() {
-    local missing=() n id="$log/$bench-expert.id"
-    dependency=${submitted[$bench]:-}
-    if [[ -n $dependency ]]; then return; fi
-    for n in 1 2 3; do
-        if [[ ! -s $log/$bench-$n.ready ]] || [[ ! -s $(<"$log/$bench-$n.ready") ]]; then
-            missing+=("$n")
-        fi
-    done
-    if (( ! ${#missing[@]} )); then return; fi
-    if [[ -s $id ]]; then
-        dependency=$(<"$id")
-        local active
-        active=$(squeue -h -j "$dependency" -o %A 2>/dev/null || sacct -Xn -j "$dependency" -o State -P)
-        if [[ $active =~ ^[[:space:]]*[0-9] || $active == *RUNNING* || $active == *PENDING* || $active == *COMPLETING* ]]; then
-            submitted[$bench]=$dependency
-            echo "Reusing $bench Expert array $dependency"
-            return
-        fi
-        dependency=
+    local missing=() waiting=() n id job state rounds
+    local -A active=()
+    if [[ -v submitted[$bench] ]]; then
+        dependency=${submitted[$bench]}
+        return
     fi
-    rounds=$(IFS=,; echo "${missing[*]}")
-    submit "$bench-expert" cpu expert "$bench"
-    dependency=$(<"$id")
+    # Expand pending arrays. An array-wide afterok would also wait for failed siblings.
+    if [[ -s $log/$bench-expert.id ]]; then
+        local queue
+        queue=$(squeue -h -r -u "$USER" -o '%i %T')
+        while read -r job state; do
+            case "$state" in
+                PENDING|RUNNING|CONFIGURING|COMPLETING|SUSPENDED|REQUEUED|RESIZING)
+                    active[$job]=1 ;;
+            esac
+        done <<< "$queue"
+    fi
+    for n in 1 2 3; do
+        if [[ -s $log/$bench-$n.ready && -s $(<"$log/$bench-$n.ready") ]]; then
+            continue
+        fi
+        id="$log/$bench-expert-$n.id"
+        # Preserve the original owner of legacy tasks before a partial resubmission.
+        if [[ ! -s $id && -s $log/$bench-expert.id ]]; then
+            echo "$(<"$log/$bench-expert.id")_$n" > "$id"
+        fi
+        if [[ -s $id ]]; then
+            job=$(<"$id")
+            if [[ -n ${active[$job]:-} ]]; then
+                waiting+=("$job")
+                continue
+            fi
+        fi
+        missing+=("$n")
+    done
+    if (( ${#missing[@]} )); then
+        rounds=$(IFS=,; echo "${missing[*]}")
+        submit "$bench-expert" cpu expert "$bench"
+        job=$(<"$log/$bench-expert.id")
+        for n in "${missing[@]}"; do
+            echo "${job}_$n" > "$log/$bench-expert-$n.id"
+            waiting+=("${job}_$n")
+        done
+    fi
+    dependency=$(IFS=:; echo "${waiting[*]}")
     submitted[$bench]=$dependency
 }
 

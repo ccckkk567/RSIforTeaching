@@ -1,4 +1,5 @@
 """Shared expert collections have no StudentService or training state."""
+from copy import deepcopy
 from pathlib import Path
 
 import yaml
@@ -18,6 +19,14 @@ def ordered_tasks(config, n):
     return task_order(manifest_tasks(config["benchmark"], "teaching"), config, "teaching", n)
 
 
+def collection_protocol(config):
+    # Independent demonstrations have no cross-task learning. Keep task time limits fixed.
+    protocol = deepcopy(config)
+    protocol["teaching"].pop("concurrency", None)
+    protocol["learning"].pop("reflection_concurrency", None)
+    return protocol
+
+
 @teacher_session()
 async def collect_expert(config, n, runner):
     if (config["method"] != "expert_sft" or config["student"]["variant"] != "qwen3.5-4B"
@@ -28,7 +37,8 @@ async def collect_expert(config, n, runner):
     order = ordered_tasks(config, n)
     spec = root / "config.yaml"
     if spec.exists():
-        if yaml.safe_load(spec.read_text(encoding="utf8")) != config:
+        saved = yaml.safe_load(spec.read_text(encoding="utf8"))
+        if collection_protocol(saved) != collection_protocol(config):
             raise ValueError(f"Changed collection configuration: {root}")
     else:
         spec.write_text(yaml.safe_dump(config), encoding="utf8")

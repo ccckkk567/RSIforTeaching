@@ -33,7 +33,7 @@ grep -E 'bind|PYTHONPATH|slime.sif' "$WORK/scripts/training-python"
 
 核对训练启动器绑定 WORK、模型链接目标所在的共享缓存，以及仓库 src 和 Slime checkout。两个容器目录沿用现场路径。参考版本为 Slime e3b669fd1919，训练前核对 train.py 的周期保存、actor.py 的零基 HF 导出及 model.py 在 step 后调用 zero_grad 的语义。单 GPU、TP=1、单 rank。预留约 350 GB 保存 72 份 BF16 HF 权重，另留 Megatron 状态和轨迹空间。
 
-[作业脚本](../scripts/orion/job.sbatch) 读取 configs/local/appworld.yaml 和 alfworld.yaml。缺后者时复用 alfworld-4B.yaml，并从两个旧尺寸 YAML 合并 model_paths。检查两组解释器、Slime 目录、模型路径和 ALFWORLD_DATA，保留现场运行参数。脚本只在作业临时目录生成覆盖文件，统一使用 $WORK/outputs/rsi-v1.2。不要使用原先默认 Kimi 的外部 run.sbatch。
+[作业脚本](../scripts/orion/job.sbatch) 读取 configs/local/appworld.yaml 和 alfworld.yaml。缺后者时 ALFWorld 复用 alfworld-4B.yaml。当前环境显式设置的权重优先。AppWorld 缺少的尺寸先查 alfworld.yaml 的 model_paths，再按尺寸查旧 ALFWorld YAML，最后使用已存在的 $WORK/models/Qwen3.5-0.8B 或 Qwen3.5-4B 目录。检查两组解释器、Slime 目录、模型路径和 ALFWORLD_DATA，保留现场运行参数。脚本只在作业临时目录生成覆盖文件，统一使用 $WORK/outputs/rsi-v1.2。不要使用原先默认 Kimi 的外部 run.sbatch。
 
 首次准备 ALFWorld 用已安装的 $WORK/envs/alfworld，可用 ALF_CONTROL 指定现场其他兼容 venv。沿用 runtime.sh 的模块和已跑通过的 CPython 3.12。仅依赖缺失时用 venv + pip 补齐。准备作业缓存 o200k_base，读取 $ALFWORLD_DATA/json_2.1.1，生成或比对 $WORK/data/rsiforteaching/v1.2/alfworld 下的五份清单。D 保留不用。
 
@@ -71,7 +71,7 @@ grep '^R0 ' "$LOG"/rsi-*-base-*.out
 
 简报逐池列出题数、成功率及出现各类情况的任务数和比例。first_generation_limit 取第一个 decision，any_generation_limit 和 format 取任一 decision 的 issue_kind，context_limit 取 agent.stop，repeated_action 表示同题执行过完全相同的去首尾空白动作。重复本身不判错。关注 0.8B 首步大面积截断、服务报错与 worker 失败。低分本身可以放行。Test 留在 Base，简报不显示 Test。
 
-## 3. 分组放行
+## 3. 凭据与分组放行
 
 首次使用或轮换 Azure Key 时，在个人工作目录对应的 Orion 终端静默输入。set 只更新 $WORK/dep-prep-credentials.env 中的 AZURE_OPENAI_API_KEY，保留原有 Tinker 等条目，文件权限为 600。同一 Linux 账号的其他使用者仍能读取该文件。check 只检查本地配置，不验证服务。
 
@@ -80,7 +80,28 @@ grep '^R0 ' "$LOG"/rsi-*-base-*.out
 "$CONTROL/bin/python" scripts/orion/azure_key.py check
 ```
 
-提交时无需 export 密钥。Static、Ours 和需要补采的 Expert 作业在计算节点按名称读取 Azure Key，不执行凭据文件内的命令。全部放行时执行
+提交时无需 export 密钥。Static、Ours 和需要补采的 Expert 作业在计算节点按名称读取 Azure Key，不执行凭据文件内的命令。
+
+### 训练放行前的现场核对
+
+在登录终端只读检查两个启动器和实际使用的 Slime 目录。如果 local YAML 的 slime_path 与下例不同，使用该 YAML 中的路径。
+
+```bash
+grep -n 'slime_path' configs/local/*.yaml
+grep -nE 'SLIME=|--pwd|PYTHONPATH' "$WORK/scripts/training-python"
+SLIME="$WORK/runtimes/rsiforteaching/slime"
+grep -nE 'optimizer\.zero_grad\(|custom_before_train_step_hook\(|forward_backward_func\(|optimizer\.step\(' "$SLIME/slime/backends/megatron_utils/model.py"
+grep -nE 'should_run_periodic_action|save_checkpoint\(' "$SLIME/train.py"
+grep -nE 'save\(rollout_id|save_hf_model_to_path' "$SLIME/slime/backends/megatron_utils/actor.py"
+df -h "$WORK"
+quota -s
+```
+
+在同一训练步内应依次看到 zero_grad、before_train_step_hook、前反向、可跳过的 optimizer.step 和末尾的 zero_grad。核对保存使用零基 rollout_id。顺序不符时先暂停训练放行。首轮用 consumption.jsonl 核对实际更新与样本消费。
+
+df 只能显示文件系统剩余空间。quota 若只显示个人限额或无输出，还要向项目方核对 scratch 项目剩余额度。约 350 GB 只覆盖 HF。按每次保存 4B 状态 50 GB、0.8B 状态 10 GB 粗估，两种尺寸各 36 份 Megatron 状态另需约 2.16 TB。按实际保存大小调整放行规模，保留已有权重和恢复状态。
+
+各组简报正常、现场条件满足后按组放行。全部放行时执行
 
 ```bash
 bash scripts/orion/submit.sh release alf08 alf4 app08 app4
@@ -93,11 +114,15 @@ bash scripts/orion/submit.sh release alf4 app4
 bash scripts/orion/submit.sh release alf08 app08
 ```
 
-Static 和 Ours 各自启动。每个环境提交一次三轮 CPU 数组，同一环境的两个尺寸复用同一数组。Expert GPU 仅通过 afterok 等待本环境数组。已完成轮次的 ready 文件指向 collection.json。不要删除日志目录内的提交记录。默认 CPU 使用 ioqueue 8 核 24 小时，GPU 使用 testqueue,h200p 双分区 16 核单卡，Base 默认 6 小时，训练默认 18 小时。超过时限时可在提交前设置 GPU_QUEUE=h200p 和 GPU_TIME=72:00:00。CPU_QUEUE、CPU_TIME、CPU_CPUS、GPU_CPUS 同样可调。
+Static 和 Ours 各自启动。同环境两个尺寸共享 Expert。每轮 ready 文件指向 collection.json，已完成轮次免等待。脚本按轮记录数组子任务 ID，复用活动子任务，只补交缺失且已不在队列的轮次。Expert GPU 的 afterok 只关联这些实际需要等待的子任务。不要删除日志目录内的提交记录。
 
-首次提交前按配额设置 EXPERT_PARALLEL、TEACH_CONCURRENCY、REFLECTION_CONCURRENCY，默认数组并发 3，教学并发 4/2，反思并发 2/1。不要改变学习 batch。恢复时沿用相同设置。查看 HTTP 400/429、时延、评分、显存和训练日志。首次出现 student_learning 和 evolution 时核对 high、32768，其他阶段为 medium、16384。限流持续时减少同时运行的作业。不要自动降预算。
+CPU 默认使用 ioqueue 24 小时，Expert 每任务 4 核，准备与汇总每任务 8 核。GPU 使用 testqueue,h200p 双分区 16 核单卡，Base 默认 6 小时，训练默认 18 小时。超过时限时可在提交前设置 GPU_QUEUE=h200p 和 GPU_TIME=72:00:00。CPU_QUEUE、CPU_TIME、CPU_CPUS、GPU_CPUS 同样可调。
+
+首次提交默认每个数组同时运行 1 轮，教学并发 4/2，反思并发 2/1。EXPERT_PARALLEL 只限制各自数组，补交的新数组可能与旧数组并行。查看 HTTP 400/429、时延、评分、显存和训练日志。首次出现 student_learning 和 evolution 时核对 high、32768，其他阶段为 medium、16384。限流持续时减少同时运行的作业。不要自动降预算。
 
 ## 4. 单 Run 恢复
+
+独立 Expert 采集中断后可用 `TEACH_CONCURRENCY=1 bash scripts/orion/submit.sh expert alfworld` 降低补交任务的并发。只放宽 teaching.concurrency 和 learning.reflection_concurrency，原始配置不变，实际值保存在每次 Attempt 中。学习 batch、任务超时、题集和采样参数仍须一致。若依赖在 GPU 作业提交后才失败，Slurm 可能取消该作业，补采后对已取消且无 state 的 GPU 作业执行 retry。
 
 先查看 jobs.tsv、sacct 和相应 Run 的 state.json，确认旧进程已退出。以下为互斥示例。resume 使用相同配置和来源。仅当 train 阶段有本轮有效的 Megatron iteration 和匹配的 global_dataset_state_dict 游标时加 --resume-training。retry 用于尚未创建 state 的作业，例如数组失败导致的依赖取消。重试 Expert 时仅补缺失采集轮次，需要补采时设置 Azure 密钥。另一尺寸若也被 Slurm 取消，单独 retry。
 

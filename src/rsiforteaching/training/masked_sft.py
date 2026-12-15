@@ -1,16 +1,16 @@
 """Full-vocabulary SFT on supervised positions of a single packed GPU batch."""
 
 import inspect
-import math
-from pathlib import Path
 import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import torch
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
 
+from .accounting import account_update
 from .decoder_diagnostics import DecoderDiagnostics, PackedBatch, finite
 
 HEAD_CHUNK_TOKENS = 256
@@ -167,32 +167,6 @@ def token_log_probs(*, hidden_states, output_layer, output_weight, loss_mask, in
         nll = -values.detach().sum()
         step.nll = nll if step.nll is None else step.nll + nll
     return values.new_zeros(length).index_copy(0, positions, values).view(1, length, 1)
-
-
-def account_update(optimizer, step, directory):
-    """Slime calls zero_grad after the optional optimizer.step, even on a skipped update."""
-    from rsiforteaching.state import append
-
-    step.accounting = True
-    original_step, original_zero = optimizer.step, optimizer.zero_grad
-    updated = False
-
-    def update(*args, **kwargs):
-        nonlocal updated
-        result = original_step(*args, **kwargs)
-        updated = bool(result[0])
-        return result
-
-    def finish(*args, **kwargs):
-        optimizer.step, optimizer.zero_grad = original_step, original_zero
-        result = original_zero(*args, **kwargs)
-        nll = step.nll.item() if step.nll is not None else None
-        append(directory / "consumption.jsonl", dict(
-            rollout=step.rollout, step=step.index, updated=updated, samples=step.samples,
-            tokens=step.tokens, nll=nll if nll is not None and math.isfinite(nll) else None))
-        return result
-
-    optimizer.step, optimizer.zero_grad = update, finish
 
 
 def install(args, rollout_id, step_id, model, optimizer, opt_param_scheduler):

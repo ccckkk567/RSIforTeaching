@@ -114,7 +114,7 @@ srun -A "$ACCOUNT" -p testqueue -N 1 -n 1 -c 8 --gres=gpu:1 \
   -t 08:00:00 --chdir="$REPO" --pty bash -l
 ```
 
-在计算节点进入仓库根。优先使用集群批准的凭据注入方式。若项目允许在共享账号会话内短时输入，使用下方子 shell。不要将凭据放进文件、日志或提交参数，脚本不会读取 dep-prep-credentials.env。
+以下命令针对 Pilot 的 scripts/appworld/run.sh，使用计算节点上的临时环境变量，不读取 dep-prep-credentials.env。正式实验使用 [Orion v1.2 提交入口](orion-v1.2.md)，由教师作业在计算节点按名称读取已有凭据文件。两个入口都不要把密钥写进日志或提交参数。
 
 ```bash
 source configs/local/runtime.sh

@@ -282,7 +282,11 @@ def summarize(root, config=None):
         evolutions.append(status)
         evolution = entry["teacher_evolution"]
         evolution["evolutions"] += 1
-        key = "retries" if record.get("retry_of") else ("slow" if record.get("trigger") == "student_learning" else "fast")
+        if record.get("retry_of"):
+            key = "retries"
+        else:
+            key = {"batch": "fast", "tail": "fast", "student_learning": "slow"}.get(
+                record.get("trigger"), "unknown_trigger")
         evolution[key] = evolution.get(key, 0) + 1
         evolution["corrections"] = evolution.get("corrections", 0) + max(0, len(record.get("attempts", [])) - 1)
         entry["teacher_evolution"][status] += 1

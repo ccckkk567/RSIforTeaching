@@ -18,7 +18,7 @@ from rsiforteaching.workflows.sources import workflow_config
 IDENTITY = ("run_id", "experiment", "benchmark", "student", "method", "condition", "seed", "round", "stage")
 VOLUME = ("num_samples", "configured_epochs", "global_batch_size", "actual_updates", "consumed_samples",
           "effective_epochs", "dropped_samples", "consumed_supervised_tokens", "loss")
-EVOLUTION = ("fast", "slow", "adopted", "no_op", "retries", "corrections")
+EVOLUTION = ("fast", "slow", "unknown_trigger", "adopted", "no_op", "retries", "corrections")
 COLUMNS = {
     "runs": (*IDENTITY, "shared_r0_run", "expert_root", "job_ids", "gpu_seconds", "teacher_provider", "teacher_model", "prompt_cache", "thinking", "attempt_id",
              "job_id", "student_source_run", "student_source_round", "student_checkpoint", "teacher_source_run",
@@ -231,6 +231,7 @@ def collect(root, out=None):
                 collected[str(directory), info["round"]] = info["total"]
         write(output / "summary.json", dict(main=main, evaluation_tasks=sum(raw.values()),
               fast_evolutions=sum(r["fast"] for r in rounds), slow_evolutions=sum(r["slow"] for r in rounds),
+              unknown_trigger=sum(r["unknown_trigger"] for r in rounds),
               hf_exports=sum(bool(r[k]) for r in rounds for k in ("E1_path", "E2_path")),
               logical_teaching=sum(r["teaching_total"] for r in tables["rounds"]),
               collected_teaching=sum(collected.values()),
