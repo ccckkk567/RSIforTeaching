@@ -8,7 +8,9 @@ source configs/local/runtime.sh
 export WORK REPO
 unset AZURE_OPENAI_API_KEY TINKER_API_KEY
 log="$WORK/logs/rsi-v1.2"
-mkdir -p "$log"
+expert_format=json_schema
+expert_log="$log/$expert_format"
+mkdir -p "$expert_log"
 exec 9>"$log/submit.lock"
 flock -n 9 || { echo "Another submission is in progress" >&2; exit 1; }
 action=${1:?Specify prepare, start, r0, expert, release, resume, retry, or collect}
@@ -25,7 +27,7 @@ group() {
 submit() {
     local label=$1 resources=$2 method=$3 target=$4
     shift 4
-    local opts=() job output="$log/%x-%j.out"
+    local opts=() job output="$log/%x-%j.out" ids="$log"
     if [[ $resources == gpu ]]; then
         local limit=18:00:00
         if [[ $method == base ]]; then limit=06:00:00; fi
@@ -36,17 +38,21 @@ submit() {
         opts=(-p "${CPU_QUEUE:-ioqueue}" -t "${CPU_TIME:-24:00:00}" -c "${CPU_CPUS:-$cores}")
     fi
     if [[ $method == expert ]]; then
+        ids="$expert_log"
         output="$log/%x-%A_%a.out"
         opts+=(--array="${rounds}%${EXPERT_PARALLEL:-1}")
     elif [[ $method == expert_sft && -n $dependency ]]; then
         opts+=(--dependency="afterok:$dependency" --kill-on-invalid-dep=yes)
+    fi
+    if [[ $method == expert || $method == expert_sft ]]; then
+        set -- "$expert_format" "$@"
     fi
     job=$(sbatch --parsable -A "$ACCOUNT" -N 1 -n 1 --chdir="$REPO" -J "rsi-$label" \
         -o "$output" "${opts[@]}" scripts/orion/job.sbatch "$method" "$target" "$@")
     job=${job%%;*}
     [[ $job =~ ^[0-9]+$ ]]
     printf '%s\t%s\t%s\t%s\t%s\n' "$job" "$target" "$method" "${opts[*]}" "$output" | tee -a "$log/jobs.tsv"
-    echo "$job" > "$log/$label.id"
+    echo "$job" > "$ids/$label.id"
 }
 
 expert_dependency() {
@@ -57,7 +63,7 @@ expert_dependency() {
         return
     fi
     # Expand pending arrays. An array-wide afterok would also wait for failed siblings.
-    if [[ -s $log/$bench-expert.id ]]; then
+    if [[ -s $expert_log/$bench-expert.id ]]; then
         local queue
         queue=$(squeue -h -r -u "$USER" -o '%i %T')
         while read -r job state; do
@@ -68,14 +74,13 @@ expert_dependency() {
         done <<< "$queue"
     fi
     for n in 1 2 3; do
-        if [[ -s $log/$bench-$n.ready && -s $(<"$log/$bench-$n.ready") ]]; then
+        if [[ $action == expert && -n ${EXPERT_ROUND:-} && $EXPERT_ROUND != "$n" ]]; then
             continue
         fi
-        id="$log/$bench-expert-$n.id"
-        # Preserve the original owner of legacy tasks before a partial resubmission.
-        if [[ ! -s $id && -s $log/$bench-expert.id ]]; then
-            echo "$(<"$log/$bench-expert.id")_$n" > "$id"
+        if [[ -s $expert_log/$bench-$n.ready && -s $(<"$expert_log/$bench-$n.ready") ]]; then
+            continue
         fi
+        id="$expert_log/$bench-expert-$n.id"
         if [[ -s $id ]]; then
             job=$(<"$id")
             if [[ -n ${active[$job]:-} ]]; then
@@ -88,9 +93,9 @@ expert_dependency() {
     if (( ${#missing[@]} )); then
         rounds=$(IFS=,; echo "${missing[*]}")
         submit "$bench-expert" cpu expert "$bench"
-        job=$(<"$log/$bench-expert.id")
+        job=$(<"$expert_log/$bench-expert.id")
         for n in "${missing[@]}"; do
-            echo "${job}_$n" > "$log/$bench-expert-$n.id"
+            echo "${job}_$n" > "$expert_log/$bench-expert-$n.id"
             waiting+=("${job}_$n")
         done
     fi
@@ -119,6 +124,7 @@ case "$action" in
     collect) submit collect cpu collect all ;;
     expert)
         (( $# > 0 )) || exit 2
+        [[ ${EXPERT_ROUND:-} =~ ^[123]?$ ]] || { echo "Expected EXPERT_ROUND=1, 2 or 3" >&2; exit 2; }
         for bench in "$@"; do
             [[ $bench == alfworld || $bench == appworld ]] || { echo "Expected alfworld or appworld" >&2; exit 2; }
         done

@@ -80,6 +80,18 @@ class Formal(IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "Incompatible"):
             await _run_stages(root, cfg, "baseline", False, None)
 
+    def test_structured_expert_separate_source_and_costs(self):
+        cfg = self.config
+        legacy = expert_root(cfg)
+        cfg["teacher"]["expert_format"] = "json_schema"
+        current = expert_root(cfg)
+        self.assertEqual(current, legacy.parent / "json_schema" / legacy.name)
+        for source in (legacy, current):
+            append(source / "round_001/logs/attempts/a/teacher_calls.jsonl",
+                   dict(purpose="expert", round=1, usage={"total_tokens": 10}))
+        result = collect(self.root, self.root / "results")
+        self.assertEqual(result["rows"]["costs"], 2)
+
     async def test_expert_resume_concurrency(self):
         cfg = self.config
         cfg["method"] = "expert_sft"
@@ -99,6 +111,7 @@ class Formal(IsolatedAsyncioTestCase):
     async def test_expert_start_and_order(self):
         cfg = self.config
         cfg["method"] = "expert_sft"
+        cfg["teacher"]["expert_format"] = "json_schema"
 
         async def runner(root, config, phase, n):
             reports = []

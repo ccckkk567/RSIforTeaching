@@ -205,7 +205,8 @@ def collect(root, out=None):
                 print(f"{file.parent}: {error}", file=sys.stderr)
 
     # CPU collections can incur costs before any student Run is released.
-    consumers = {p.resolve(): [] for p in sorted((base / "_expert").glob("*/seed-*/round_*")) if p.is_dir()}
+    consumers = {p.resolve(): [] for pattern in ("*/seed-*/round_*", "*/json_schema/seed-*/round_*")
+                 for p in sorted((base / "_expert").glob(pattern)) if p.is_dir()}
     for row in tables["runs"]:
         if row["expert_root"]:
             for directory in sorted(Path(row["expert_root"]).glob("round_*")):

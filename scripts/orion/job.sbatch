@@ -58,23 +58,28 @@ args=(--config "configs/experiments/$bench-formal.yaml" --local "$local_yaml" --
 export XDG_CACHE_HOME="$WORK/downloads/cache" HF_HOME="$WORK/downloads/huggingface"
 export RAY_ADDRESS=local RAY_TMPDIR="/tmp/ray-$SLURM_JOB_ID"
 mkdir -p "$RAY_TMPDIR" "$XDG_CACHE_HOME"
+if [[ $method == expert || $method == expert_sft ]]; then
+    [[ ${1:-} == json_schema ]] || { echo "Missing Expert format" >&2; exit 2; }
+    expert_log="$WORK/logs/rsi-v1.2/$1"
+    expert_args=("${args[@]}" --expert-format "$1")
+    shift
+    source_dir=$("${cli[@]}" expert-path "${expert_args[@]}")
+fi
 if [[ $method == expert ]]; then
     n=${SLURM_ARRAY_TASK_ID:?}
-    exec 8>"$WORK/logs/rsi-v1.2/$bench-$n.lock"
+    exec 8>"$expert_log/$bench-$n.lock"
     flock -n 8 || { echo "Collection already active" >&2; exit 1; }
-    source_dir=$("${cli[@]}" expert-path "${args[@]}")
     printf -v report '%s/round_%03d/collection.json' "$source_dir" "$n"
     if [[ ! -s $report ]]; then
-        "$python" scripts/orion/azure_key.py collect-expert "${args[@]}" --round "$n"
+        "$python" scripts/orion/azure_key.py collect-expert "${expert_args[@]}" --round "$n"
     fi
-    echo "$report" > "$WORK/logs/rsi-v1.2/$bench-$n.ready"
+    echo "$report" > "$expert_log/$bench-$n.ready"
     exit 0
 fi
 if (( ${#GPU_MODULES[@]} )); then module load "${GPU_MODULES[@]}"; fi
 if [[ $method != base ]]; then
     base=$("${cli[@]}" path "${args[@]}" --method base)
     if [[ $method == expert_sft ]]; then
-        source_dir=$("${cli[@]}" expert-path "${args[@]}")
         args+=(--expert-root "$source_dir")
     fi
     args+=(--shared-r0 "$base")

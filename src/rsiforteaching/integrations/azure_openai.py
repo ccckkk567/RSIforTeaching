@@ -148,7 +148,7 @@ def _client(config):
                        max_retries=config["max_retries"])
 
 
-async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=None, clients=None):
+async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=None, clients=None, text_format=None):
     sampling = config["sampling"]
     unsupported = [k for k, v in sampling.items() if k != "max_tokens" and v is not None]
     if unsupported:
@@ -172,6 +172,8 @@ async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=
                          issue=f"Teacher context budget exceeded: {prompt.length} + {budget} > {context}")
         params = dict(model=config["model"], input=prompt.input, store=False, max_output_tokens=budget,
                       reasoning={"effort": config["reasoning"]["effort"]})
+        if text_format is not None:
+            params["text"] = {"format": text_format}
         if prompt.tools:
             params["tools"] = prompt.tools
         if cache_cuts is not None:

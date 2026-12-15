@@ -132,6 +132,8 @@ async def dispatch(args):
             return {"run": str(root), **result, **config["standalone"]}
     config = load_config(args.config, args.method, args.local, student=args.student, name=args.name,
                          seed=args.seed, condition=args.condition)
+    if getattr(args, "expert_format", None):
+        config["teacher"]["expert_format"] = args.expert_format
     if args.command == "collect-expert":
         return await collect_expert(config, args.round, job_runner(config))
     if args.shared_r0:
@@ -177,6 +179,8 @@ def main():
             sub.add_argument("--seed", type=int)
             sub.add_argument("--name")
             sub.add_argument("--condition")
+            if name in ("collect-expert", "expert-path"):
+                sub.add_argument("--expert-format", choices=("json_schema",))
             if name == "collect-expert":
                 sub.set_defaults(method="expert_sft")
                 sub.add_argument("--round", type=int, required=True)

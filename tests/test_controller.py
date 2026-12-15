@@ -1,4 +1,5 @@
 import json
+import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +11,7 @@ from rsiforteaching.config import load_config
 from rsiforteaching.data.records import Reply, Response, ToolCall
 from rsiforteaching.data.trajectory import Trajectory
 from rsiforteaching.integrations.azure_openai import parse_reply, prepare
+from rsiforteaching.integrations.teacher_provider import teacher_session
 from rsiforteaching.interaction.controller import choose
 from rsiforteaching.interaction.rollout import run_rollout
 from rsiforteaching.state import read, rows
@@ -62,6 +64,50 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(parsed.raw["output"], items)
         plain = parse_reply(dict(data, output=[progress, output[-1]]), 0)
         self.assertEqual(plain.response, Response(tool_calls=reply.response.tool_calls))
+
+    async def test_structured_expert_uses_only_validated_action(self):
+        client = AsyncMock()
+        encoder = SimpleNamespace(encode_ordinary=list)
+        with TemporaryDirectory() as tmp, patch.dict(sys.modules, {
+                "openai": SimpleNamespace(APIStatusError=RuntimeError),
+                "tiktoken": SimpleNamespace(get_encoding=lambda _: encoder)}), \
+                patch("rsiforteaching.integrations.azure_openai._client", return_value=client):
+            root = Path(tmp)
+            self.addCleanup(current_attempt.reset, current_attempt.set(root))
+            async with teacher_session():
+                for bench, action in (("alfworld", "look"), ("appworld", "x = 1\nprint(x)")):
+                    cfg = load_config(f"configs/experiments/{bench}-formal.yaml", "expert_sft")
+                    cfg["teacher"]["expert_format"] = "json_schema"
+                    teacher = Teacher(root, cfg, {"version": None}, 1, bench)
+                    history = [dict(role="system", content="Only the action"), dict(role="user", content="task"),
+                               dict(role="assistant", content=action, reasoning_content="old explanation"),
+                               dict(role="user", content="observation")]
+                    req = build_request(history, cfg["student"], tools=[])
+                    original = req.model_dump()
+                    valid = json.dumps(dict(explanation="Check", content=action))
+                    for body in [valid, action, json.dumps(dict(explanation=" ", content=action)),
+                                 json.dumps(dict(explanation="Check", content="<think>Check</think>look"))]:
+                        output = [message("final_answer", body)]
+                        client.responses.create.return_value = SimpleNamespace(
+                            model_dump=lambda **kw: dict(status="completed", output=output))
+                        selected = await choose("expert_sft", req, None, teacher)
+                        if body == valid:
+                            self.assertEqual(selected.accepted, Response(reasoning="Check", content=action))
+                        else:
+                            self.assertEqual(selected.issue_kind, "format")
+                            self.assertIsNone(selected.accepted)
+                    params = client.responses.create.await_args.kwargs
+                    fmt = params["text"]["format"]
+                    self.assertEqual((fmt["type"], fmt["strict"]), ("json_schema", True))
+                    self.assertEqual(fmt["schema"]["required"], ["explanation", "content"])
+                    self.assertFalse(fmt["schema"]["additionalProperties"])
+                    self.assertNotIn("Only the action", params["input"][0]["content"])
+                    self.assertEqual(json.loads(params["input"][1]["content"])["messages"], req.messages)
+                    self.assertNotIn("old explanation", str(params))
+                    self.assertEqual(req.model_dump(), original)
+            logged = list(rows(root / "teacher_calls.jsonl"))
+            self.assertEqual(len(logged), 8)
+            self.assertEqual(sum(r["issue_kind"] == "format" for r in logged), 6)
 
     async def test_explicit_demonstrations(self):
         cfg = load_config("configs/experiments/alfworld.yaml")

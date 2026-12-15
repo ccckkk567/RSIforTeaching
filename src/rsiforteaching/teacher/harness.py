@@ -15,6 +15,32 @@ from rsiforteaching.teacher.reflection_input import fit_rollout_prompt
 from rsiforteaching.teacher.skills import load_skills, skills_for_stage
 
 
+EXPERT_FORMAT = {
+    "type": "json_schema", "name": "expert_action", "strict": True,
+    "schema": {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "explanation": {"type": "string", "description": "Brief visible task explanation for the next action."},
+            "content": {"type": "string", "description": "The next native action or Python cell only."},
+        },
+        "required": ["explanation", "content"],
+    },
+}
+
+
+def expert_response(response):
+    if response is None or response.tool_calls or response.reasoning:
+        raise ValueError("Expected only an Expert JSON object")
+    data = json.loads(response.content)
+    if not isinstance(data, dict) or data.keys() != {"explanation", "content"}:
+        raise ValueError("Expected Expert explanation and content")
+    if not all(isinstance(s, str) and s.strip() for s in data.values()):
+        raise ValueError("Expected nonempty Expert explanation and content")
+    if data["content"].lstrip().startswith(("<think>", "</think>")):
+        raise ValueError("Keep the explanation out of Expert content")
+    return Response(reasoning=data["explanation"].strip(), content=data["content"])
+
+
 def serialize(value):
     return json.dumps(value, ensure_ascii=False)
 
@@ -95,6 +121,8 @@ class Teacher:
             reply = await generate(config, messages, tools, **options)
             if purpose == "expert" and self.explicit and not reply.issue:
                 try:
+                    if options.get("text_format") is not None:
+                        reply.response = expert_response(reply.response)
                     validate_demonstration(reply.response, tools, self.runner)
                 except ValueError as error:
                     reply.response, reply.issue, reply.issue_kind = None, str(error), "format"
@@ -113,6 +141,15 @@ class Teacher:
 
     async def expert(self, request):
         messages = request.messages
+        if self.config["teacher"].get("expert_format") == "json_schema":
+            if (not self.explicit or self.config["teacher"].get("provider") != "azure_responses"
+                    or self.runner not in ("alfworld", "appworld") or request.tools):
+                raise ValueError("Structured Expert requires an explicit Azure text-action task")
+            # Keep the solver's output-only instructions scoped to the action field.
+            system = self.reasoning_prompt("expert_json.md") + "\n" + self.reasoning_prompt("task_reasoning.md")
+            return await self.call("expert", [{"role": "system", "content": system},
+                                              {"role": "user", "content": serialize({"messages": messages})}],
+                                   text_format=EXPERT_FORMAT)
         if self.explicit:
             messages = deepcopy(messages)
             instructions = self.reasoning_prompt("task_reasoning.md") + "\n" + self.reasoning_prompt("expert.md")

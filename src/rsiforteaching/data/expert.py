@@ -12,7 +12,13 @@ from rsiforteaching.state import read, rows, update, write
 
 
 def expert_root(config):
-    return Path(config["output_root"]) / "_expert" / config["benchmark"]["name"] / f"seed-{config['seed']}"
+    base = Path(config["output_root"]) / "_expert" / config["benchmark"]["name"]
+    fmt = config["teacher"].get("expert_format")
+    if fmt is not None:
+        if fmt != "json_schema":
+            raise ValueError("Unknown Expert response format")
+        base = base / fmt
+    return base / f"seed-{config['seed']}"
 
 
 def ordered_tasks(config, n):

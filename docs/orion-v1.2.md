@@ -69,6 +69,10 @@ grep '^R0 ' "$LOG"/rsi-*-base-*.out
 
 也可以分开提交。仅运行 Base 用 `bash scripts/orion/submit.sh r0 alf08 alf4 app08 app4`，仅采集用 `bash scripts/orion/submit.sh expert alfworld appworld`。后续 release 复用活动数组或完成的采集，只补缺失轮次。
 
+Orion 正式 Expert 采集和训练查找来源时都显式指定 `--expert-format json_schema`。Azure Responses 返回必填的 explanation 和 content，前者是基于可见信息的任务说明，后者是唯一执行的动作或 Python 单元。两项通过原有校验后才进入轨迹。部署不接受严格结构化输出时作业报错，不自动降级或追加格式重试。学生、Static 和 Ours 的协议保持不变。
+
+切换协议前先确认旧 Expert 数组已停止。新采集写入 `_expert/<环境>/json_schema/seed-42/`，作业 ID、锁和完成标记在 `$LOG/json_schema/`。保留旧目录和调用账本，两套费用按来源分开统计。旧示范和失败均不复用。可先用 `EXPERT_ROUND=1 bash scripts/orion/submit.sh expert alfworld appworld` 只提交正式第一轮。核对后不设 EXPERT_ROUND 再执行 expert，自动补齐其余轮次。此变量只影响 expert 子命令，release 始终检查全部三轮。
+
 简报逐池列出题数、成功率及出现各类情况的任务数和比例。first_generation_limit 取第一个 decision，any_generation_limit 和 format 取任一 decision 的 issue_kind，context_limit 取 agent.stop，repeated_action 表示同题执行过完全相同的去首尾空白动作。重复本身不判错。关注 0.8B 首步大面积截断、服务报错与 worker 失败。低分本身可以放行。Test 留在 Base，简报不显示 Test。
 
 ## 3. 凭据与分组放行
