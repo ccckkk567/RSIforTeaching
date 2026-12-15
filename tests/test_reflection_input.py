@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch
 from rsiforteaching.attempts import current_attempt
 from rsiforteaching.config import load_config
 from rsiforteaching.integrations import tinker
+from rsiforteaching.integrations.azure_openai import cache_blocks
 from rsiforteaching.integrations.teacher_provider import teacher_session
 from rsiforteaching.state import read, rows, write
 from rsiforteaching.teacher.harness import Teacher
@@ -85,9 +86,28 @@ class ReflectionInputTest(unittest.IsolatedAsyncioTestCase):
         prompt = self.sample.call_args.kwargs["prompt"]
         return record, json.loads(prompt.chat[-1]["content"])
 
+    def test_cumulative_cache_breakpoints(self):
+        encoder = SimpleNamespace(encode_ordinary=list)
+        payload = json.dumps({"skills": "学" * 1000, "phase": "post"}, ensure_ascii=False)
+        for cuts, ends in [((500, 1000), (500, 1000)), ((300, 800), (800,)), ((100, 300), ())]:
+            blocks = cache_blocks("s" * 600, payload, cuts, encoder)
+            if not ends:
+                self.assertEqual(blocks, payload)
+                continue
+            self.assertEqual("".join(part["text"] for part in blocks), payload)
+            self.assertEqual(len(blocks), len(ends) + 1)
+            start = 0
+            for part, end in zip(blocks, ends):
+                self.assertEqual(part, {"type": "input_text", "text": payload[start:end],
+                                        "prompt_cache_breakpoint": {"mode": "explicit"}})
+                start = end
+            self.assertEqual(blocks[-1], {"type": "input_text", "text": payload[start:]})
+
     async def test_azure_sends_fitted_input_and_skips_unfit(self):
         self.config["teacher"] = load_config("configs/experiments/alfworld-gpt-4B.yaml")["teacher"]
-        self.config["teacher"].update(context_length=24000, budget_safety_tokens=1000, sampling={"max_tokens": 100})
+        self.config["teacher"].update(context_length=24000, budget_safety_tokens=1000,
+                                      sampling={"max_tokens": 100}, evolution_max_tokens=100)
+        self.teacher = Teacher(self.root, self.config, self.view, 1, "source")
         output = [{"type": "message", "content": [{"type": "output_text", "text": '{"experiences":[]}'}]}]
         result = SimpleNamespace(model_dump=lambda **kw: dict(status="completed", output=output))
         client = AsyncMock()
@@ -103,14 +123,32 @@ class ReflectionInputTest(unittest.IsolatedAsyncioTestCase):
                 budget = record["input_budget"]
                 self.assertEqual((budget["mode"], budget["context_length"]), ("clipped", 23000))
                 params = client.responses.create.await_args.kwargs
-                self.assertIn("Reflection view omitted", params["input"][-1]["content"])
+                explicit = {"prompt_cache_options": {"mode": "explicit", "ttl": "30m"}}
+                self.assertEqual(params["extra_body"], explicit)
+                content = params["input"][-1]["content"]
+                text = content if isinstance(content, str) else "".join(part["text"] for part in content)
+                self.assertIn("Reflection view omitted", text)
+                self.assertIn("excerpt", json.loads(text)["reflection_view_note"])
+                sent = json.dumps({"input": params["input"], "tools": []}, ensure_ascii=False)
+                self.assertLessEqual(len(sent) + params["max_output_tokens"], budget["context_length"])
                 self.assertEqual(params["max_output_tokens"], 100)
                 self.assertNotIn("temperature", params)
                 await self.teacher.structured("reflection", dict(kind="student_learning"), {})
+                skills, tail = client.responses.create.await_args.kwargs["input"][-1]["content"]
+                self.assertEqual(skills["prompt_cache_breakpoint"], {"mode": "explicit"})
+                self.assertEqual(json.loads(skills["text"] + "}"), {"skills": self.view["skills"]})
+                self.assertNotIn("prompt_cache_breakpoint", tail)
                 data["evidence"]["task"]["protected"] = "X" * 25000
                 with self.assertRaisesRegex(ValueError, "remaining_excess"):
                     await self.teacher.structured("reflection", data, {})
                 self.assertEqual(client.responses.create.await_count, 2)
+                await self.teacher.structured("evolution", {}, {})
+                params = client.responses.create.await_args.kwargs
+                self.assertEqual(params["extra_body"], explicit)
+                self.assertIsInstance(params["input"][-1]["content"], str)
+                evolution = list(rows(self.root / "teacher_calls.jsonl"))[-1]
+                self.assertEqual(evolution["cache_mode"], "explicit")
+                self.assertNotIn("phase", evolution)
                 client.responses.create.side_effect = OSError("unavailable")
                 with self.assertRaisesRegex(RuntimeError, "OSError"):
                     await self.teacher.structured("reflection", dict(kind="student_learning"), {})

@@ -26,6 +26,8 @@ def load_config(path, method=None, local=None):
     config["method"] = method or config["method"]
     if config["method"] not in ("ours", "base", "expert_sft", "static_teaching"):
         raise ValueError("Unknown method")
+    if config.get("teacher", {}).get("prompt_cache", "legacy") not in ("legacy", "ordered", "explicit"):
+        raise ValueError("teacher.prompt_cache must be legacy, ordered or explicit")
     for key in ("assets", "output_root", "project"):
         config[key] = str((path.parent / os.path.expandvars(config[key])).resolve())
     if seed := config.get("teacher", {}).get("seed_skills_dir"):

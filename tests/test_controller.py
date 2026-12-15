@@ -77,9 +77,15 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
             def final(text):
                 return parse_reply(dict(status="completed", output=[progress, message("final_answer", text)]), 0)
             send.return_value = final("<think>Check the room</think>\nlook")
+            send.return_value.usage["cache_write_tokens"] = 9
             expert = await choose("expert_sft", req, None, teacher)
             self.assertEqual(expert.accepted, target)
             self.assertEqual(expert.private["expert"]["raw"]["output"][0], progress)
+            call, = rows(root / "teacher_calls.jsonl")
+            self.assertEqual((call["cache_mode"], call["usage"]["cache_write_tokens"]), ("implicit", 9))
+            self.assertNotIn("phase", call)
+            self.assertNotIn("cache_cuts", send.await_args.kwargs)
+            self.assertNotIn("cache_write_tokens", str(expert.model_dump()))
             self.assertIn("<think>", send.await_args.args[1][0]["content"])
             self.assertEqual(req.model_dump(), original)
             send.return_value = Reply(response=Response(content="look"))
@@ -103,6 +109,56 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(revised.accepted, expert.accepted)
             self.assertEqual(revised.proposal.issue, "bad draft")
             self.assertIsNone(list(rows(root / "teacher_calls.jsonl"))[-1]["issue_kind"])
+
+            pre, post = send.await_args_list[-2:]
+            a, b = pre.kwargs["cache_cuts"]
+            self.assertEqual(post.kwargs["cache_cuts"], (a, b))
+            self.assertEqual(pre.args[1][0], post.args[1][0])
+            note = ("previous_decisions contains decisions from earlier steps only. current_pre_decision is null "
+                    "in pre and contains this step's private pre decision and reason in post.")
+            self.assertEqual(pre.args[1][0]["content"].count(note), 1)
+            first, second = (call.args[1][1]["content"] for call in (pre, post))
+            self.assertEqual(first[:b], second[:b])
+            self.assertTrue(first[a:].startswith(', "request": '))
+            self.assertTrue(first[b:].startswith(', "phase": '))
+            before, after = json.loads(first), json.loads(second)
+            self.assertEqual((before["current_pre_decision"], before["proposal"]), (None, None))
+            self.assertEqual(after["proposal"]["issue"], "bad draft")
+            self.assertEqual(after["previous_decisions"] + [after["current_pre_decision"]], teacher.session[:-1])
+            self.assertEqual([d["decision"] for d in teacher.session], ["teacher_act", "student_act", "revise"])
+            send.side_effect = [final('{"decision":"student_act","reason":"again"}')]
+            await teacher.decide("pre", req, None, {})
+            self.assertEqual(json.loads(send.await_args.args[1][1]["content"])["previous_decisions"], teacher.session[:-1])
+
+    async def test_tinker_teaching_layouts(self):
+        cfg = load_config("configs/experiments/alfworld-pilot-4B.yaml")
+        self.assertEqual(cfg["teacher"]["prompt_cache"], "ordered")
+        req = build_request([], cfg["student"], tools=[])
+        prior = [{"decision": "teacher_act", "reason": "前一步"}]
+        with TemporaryDirectory() as tmp, patch("rsiforteaching.teacher.harness.generate") as send:
+            root = Path(tmp)
+            self.addCleanup(current_attempt.reset, current_attempt.set(root))
+            send.return_value = Reply(response=Response(content='{"decision":"student_act","reason":"try"}'))
+            for mode in ("legacy", "ordered", "explicit"):
+                cfg["teacher"]["prompt_cache"] = mode
+                teacher = Teacher(root, cfg, dict(version=0, skills={}, history=[]), 1, "example")
+                teacher.session = prior.copy()
+                await teacher.decide("pre", req, None, {})
+                system, user = send.await_args.args[1]
+                self.assertNotIn("cache_cuts", send.await_args.kwargs)
+                self.assertIsInstance(user["content"], str)
+                if mode == "legacy":
+                    original = "\n".join((teacher.prompts / p).read_text(encoding="utf-8")
+                                         for p in ("base.md", "teaching.md"))
+                    self.assertEqual(system["content"], original)
+                    expected = dict(skills={}, history=[], phase="pre", request=req.model_dump(),
+                                    previous_decisions=prior, proposal=None)
+                else:
+                    self.assertIn("current_pre_decision is null in pre", system["content"])
+                    expected = dict(skills={}, history=[], request=req.model_dump(), previous_decisions=prior,
+                                    phase="pre", current_pre_decision=None, proposal=None)
+                self.assertEqual(user["content"], json.dumps(expected, ensure_ascii=False))
+            self.assertEqual({c["cache_mode"] for c in rows(root / "teacher_calls.jsonl")}, {"provider_default"})
 
     async def test_invalid_teaching_calls(self):
         for model, text in (("gpt", "invalid JSON"), ("gpt", '{"decision":"accept","reason":"wrong phase"}'),
@@ -142,21 +198,27 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
             root = Path(tmp)
             self.addCleanup(current_attempt.reset, current_attempt.set(root))
             teacher = Teacher(root, cfg, dict(version=0, skills={}, history=[]), 1, "example")
-            send.side_effect = [
-                Reply(response=Response(content='{"decision":"student_act","reason":"try"}'), usage={"total_tokens": 11}),
-                Reply(response=Response(content='{"decision":"revise","reason":"fix","task_response":{"content":"look"}}'),
-                      usage={"total_tokens": 17})]
+            pre = message("final_answer", '{"decision":"student_act","reason":"try"}')
+            post = message("final_answer", '{"decision":"revise","reason":"fix","task_response":{"content":"look"}}')
+            usage = dict(total_tokens=11, input_tokens_details=dict(cached_tokens=5, cache_write_tokens=0))
+            send.side_effect = [parse_reply(dict(status="completed", output=[pre], usage=usage), 0),
+                                parse_reply(dict(status="completed", output=[post], usage=dict(total_tokens=17)), 0)]
             selected = await choose("ours", req, student, teacher)
             self.assertEqual(send.await_count, 2)
             self.assertIsNone(selected.accepted)
             self.assertEqual(selected.issue_kind, "format")
             calls = list(rows(root / "teacher_calls.jsonl"))
+            self.assertEqual([(c["phase"], c["cache_mode"]) for c in calls], [("pre", "explicit"), ("post", "explicit")])
+            self.assertEqual((calls[0]["usage"]["cached_tokens"], calls[0]["usage"]["cache_write_tokens"]), (5, 0))
+            self.assertNotIn("cache_write_tokens", calls[1]["usage"])
             self.assertEqual([c["issue_kind"] for c in calls], [None, "format"])
             self.assertEqual(sum(c["usage"]["total_tokens"] for c in calls), 28)
             self.assertIsNone(selected.private["pre"]["issue_kind"])
             self.assertEqual(selected.private["post"]["issue_kind"], "format")
             Trajectory(root).decision(0, req, selected)
             step, = rows(root / "teaching_log.jsonl")
+            self.assertNotIn("cache_write_tokens", step["pre"]["usage"])
+            self.assertNotIn("cache_mode", step["pre"])
             self.assertEqual([step[p]["usage"]["total_tokens"] for p in ("pre", "post")], [11, 17])
 
     async def test_only_committed_actions_execute(self):

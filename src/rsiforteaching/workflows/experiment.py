@@ -40,7 +40,7 @@ def initialize(root, config):
 def scientific_config(config):
     result = config.copy()
     result["learning"] = {"budget_corrections": 2, **config.get("learning", {})}
-    result["teacher"] = {"seed_skills_dir": None, **config.get("teacher", {})}
+    result["teacher"] = {"seed_skills_dir": None, "prompt_cache": "legacy", **config.get("teacher", {})}
     for section, fields in (("tracking", ("mode", "project", "workspace")), ("inference", ("startup_timeout",))):
         values = {k: v for k, v in config.get(section, {}).items() if k not in fields}
         if values or section != "tracking":

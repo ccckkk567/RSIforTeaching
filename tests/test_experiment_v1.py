@@ -35,13 +35,26 @@ class ExperimentV1Test(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((view["version"], view["skills"], view["history"]), (0, {"rule.md": "frozen"}, []))
             cfg["name"] = "default-seed"
             cfg["teacher"].pop("seed_skills_dir")
+            self.assertEqual(cfg["teacher"].pop("prompt_cache"), "explicit")
             cfg["learning"].pop("budget_corrections")
             defaults = scientific_config(cfg)
             self.assertIsNone(defaults["teacher"]["seed_skills_dir"])
+            self.assertEqual(defaults["teacher"]["prompt_cache"], "legacy")
             self.assertEqual(defaults["learning"]["budget_corrections"], 2)
             self.assertNotIn("seed_skills_dir", cfg["teacher"])
+            self.assertNotIn("prompt_cache", cfg["teacher"])
             self.assertNotIn("budget_corrections", cfg["learning"])
-            self.assertIn("teaching/SKILL.md", load_skills(open_run(cfg, False), 0))
+            old_run = open_run(cfg, False)
+            self.assertIn("teaching/SKILL.md", load_skills(old_run, 0))
+            cfg["teacher"]["prompt_cache"] = "legacy"
+            self.assertEqual(open_run(cfg, True), old_run)
+            cfg["teacher"]["prompt_cache"] = "explicit"
+            with self.assertRaisesRegex(ValueError, "saved experiment configuration"):
+                open_run(cfg, True)
+            for invalid in ("explict", "", None):
+                local.write_text(yaml.safe_dump({"teacher": {"prompt_cache": invalid}}), encoding="utf8")
+                with self.assertRaisesRegex(ValueError, "teacher.prompt_cache"):
+                    load_config(ROOT / "configs/experiments/alfworld-gpt-4B.yaml", local=local)
 
     def test_configs_and_deployment_overlay(self):
         for domain, version in [("swebench", "Verified"), ("terminalbench", "2.1")]:

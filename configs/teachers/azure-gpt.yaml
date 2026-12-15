@@ -1,5 +1,6 @@
 teacher:
   provider: azure_responses
+  prompt_cache: explicit
   model: gpt-6.2-sol
   base_url: https://htx-fl.services.ai.azure.com/openai/v1/
   api_key_env: AZURE_OPENAI_API_KEY

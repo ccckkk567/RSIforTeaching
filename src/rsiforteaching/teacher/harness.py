@@ -14,6 +14,15 @@ from rsiforteaching.teacher.reflection_input import fit_rollout_prompt
 from rsiforteaching.teacher.skills import load_skills, skills_for_stage
 
 
+def serialize(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def prefix_end(fields):
+    # Stop before the comma that replaces this temporary object's closing brace.
+    return len(serialize(fields)) - 1
+
+
 def teaching_view(root, config, method):
     if method == "expert_sft":
         return {"version": None, "skills": {}, "history": [], "memory_after": 0, "memory_through": 0}
@@ -47,6 +56,7 @@ class Teacher:
         self.root, self.config, self.view = root, config, view
         self.prompts = Path(config["assets"]) / "teacher/seed/prompts"
         self.explicit = config.get("teacher", {}).get("task_reasoning") == "explicit"
+        self.prompt_cache = config.get("teacher", {}).get("prompt_cache", "legacy")
         self.runner = config.get("benchmark", {}).get("runner")
         self.session = []
 
@@ -56,7 +66,7 @@ class Teacher:
             path = Path(self.config["project"]) / "harnesses/teacher/seed/prompts" / name
         return path.read_text(encoding="utf-8")
 
-    async def call(self, purpose, messages, tools=(), *, pending_log=None, **options):
+    async def call(self, purpose, messages, tools=(), *, pending_log=None, phase=None, **options):
         config = self.config["teacher"]
         if purpose == "evolution":
             sampling = config["sampling"]
@@ -67,6 +77,12 @@ class Teacher:
                "attempt_id": directory.name, "round": self.round, "source_id": self.source_id,
                "provider": config.get("provider", "tinker"), "deployment": config["model"],
                "max_tokens": config["sampling"]["max_tokens"], "usage": {}}
+        if purpose == "teaching":
+            log["phase"] = phase
+        if log["provider"] == "azure_responses":
+            log["cache_mode"] = "explicit" if options.get("cache_cuts") is not None else "implicit"
+        else:
+            log["cache_mode"] = "provider_default"
         try:
             reply = await generate(config, messages, tools, **options)
             if purpose == "expert" and self.explicit and not reply.issue:
@@ -74,7 +90,8 @@ class Teacher:
                     validate_demonstration(reply.response, tools, self.runner)
                 except ValueError as error:
                     reply.response, reply.issue, reply.issue_kind = None, str(error), "format"
-            log.update(usage=reply.usage, issue=reply.issue, issue_kind=reply.issue_kind)
+            log.update(usage=dict(reply.usage), issue=reply.issue, issue_kind=reply.issue_kind)
+            reply.usage.pop("cache_write_tokens", None)
         except Exception as error:
             log["issue"] = str(error)
             raise
@@ -103,8 +120,12 @@ class Teacher:
             system += ("\nFor teacher_act and revise, apply the following only to task_response.reasoning. "
                        "Use nonempty plain text in that field. Return the JSON object without thinking tags.\n"
                        + self.reasoning_prompt("task_reasoning.md"))
-        body = {"skills": skills_for_stage(self.view["skills"], purpose), "history": self.view["history"], **data}
-        payload = json.dumps(body, ensure_ascii=False)
+        if purpose == "teaching" and self.prompt_cache in ("ordered", "explicit"):
+            system += ("\nprevious_decisions contains decisions from earlier steps only. current_pre_decision is null "
+                       "in pre and contains this step's private pre decision and reason in post.")
+        stable = {"skills": skills_for_stage(self.view["skills"], purpose), "history": self.view["history"]}
+        body = {**stable, **data}
+        payload = serialize(body)
         limit = self.config["learning"].get("input_chars")
         if limit is not None and len(system) + len(payload) > limit:
             record.update(issue_kind="context_limit", issue=f"{purpose} input exceeds configured character budget")
@@ -113,10 +134,18 @@ class Teacher:
             return [{"role": "system", "content": system}, {"role": "user", "content": text}]
 
         options = {}
+        if self.prompt_cache == "explicit" and self.config["teacher"].get("provider") == "azure_responses":
+            if purpose == "teaching":
+                shared = {key: data[key] for key in ("request", "previous_decisions")}
+                options["cache_cuts"] = (prefix_end(stable), prefix_end({**stable, **shared}))
+            elif purpose == "reflection":
+                options["cache_cuts"] = (prefix_end({"skills": body["skills"]}),)
+            elif purpose == "evolution":
+                options["cache_cuts"] = ()
         if purpose == "reflection" and data.get("kind") == "rollout":
             def adapt(original, render, context, output):
                 prompt, budget = fit_rollout_prompt(body, original,
-                    lambda view: render(messages(json.dumps(view, ensure_ascii=False))), context, output)
+                    lambda view: render(messages(serialize(view))), context, output)
                 record["input_budget"] = budget
                 if budget["mode"] != "original":
                     print(f"Reflection input: source={self.source_id} policy={budget['policy']} mode={budget['mode']} "
@@ -124,7 +153,8 @@ class Teacher:
                           f"final={prompt.length} input_limit={context-output} lossy={budget['lossy']}", flush=True)
                 return prompt
             options["adapt_prompt"] = adapt
-        reply = await self.call(purpose, messages(payload), pending_log=pending_log, **options)
+        phase = data["phase"] if purpose == "teaching" else None
+        reply = await self.call(purpose, messages(payload), pending_log=pending_log, phase=phase, **options)
         record.update(reply.model_dump())
         budget = record.get("input_budget", {})
         if reply.issue_kind == "context_limit" and budget.get("mode") == "unfit":
@@ -147,8 +177,19 @@ class Teacher:
 
     async def decide(self, phase, request, proposal, log):
         record = log[phase] = {}
-        data = {"phase": phase, "request": request.model_dump(), "previous_decisions": self.session,
-                "proposal": teacher_reply_view(proposal.model_dump()) if proposal else None}
+        draft = teacher_reply_view(proposal.model_dump()) if proposal else None
+        if self.prompt_cache == "legacy":
+            data = {"phase": phase, "request": request.model_dump(), "previous_decisions": self.session,
+                    "proposal": draft}
+        else:
+            prior = list(self.session)
+            current_pre = None
+            if phase == "post":
+                if not prior or prior[-1].get("decision") != "student_act":
+                    raise RuntimeError("Post requires the current student_act decision")
+                current_pre = prior.pop()
+            data = {"request": request.model_dump(), "previous_decisions": prior, "phase": phase,
+                    "current_pre_decision": current_pre, "proposal": draft}
         pending_log = {}
         try:
             decision = await self.structured("teaching", data, record, pending_log=pending_log)

@@ -14,6 +14,11 @@ class PreparedResponsesInput:
     length: int
 
 
+def _input_length(items, functions, encoding):
+    serialized = json.dumps({"input": items, "tools": functions}, ensure_ascii=False)
+    return len(encoding.encode_ordinary(serialized))
+
+
 def prepare(messages, tools, encoding):
     items = []
     for message in messages:
@@ -38,8 +43,22 @@ def prepare(messages, tools, encoding):
             raise ValueError("Only the student's execute function is supported")
         functions.append({"type": "function", "name": fn["name"], "description": fn.get("description", ""),
                           "parameters": fn["parameters"], "strict": False})
-    serialized = json.dumps({"input": items, "tools": functions}, ensure_ascii=False)
-    return PreparedResponsesInput(items, functions, len(encoding.encode_ordinary(serialized)))
+    return PreparedResponsesInput(items, functions, _input_length(items, functions, encoding))
+
+
+def cache_blocks(system, payload, cuts, encoding):
+    blocks, start = [], 0
+    system_tokens = len(encoding.encode_ordinary(system))
+    for end in cuts:
+        if system_tokens + len(encoding.encode_ordinary(payload[:end])) < 1024:
+            continue
+        blocks.append({"type": "input_text", "text": payload[start:end],
+                       "prompt_cache_breakpoint": {"mode": "explicit"}})
+        start = end
+    if not blocks:
+        return payload
+    blocks.append({"type": "input_text", "text": payload[start:]})
+    return blocks
 
 
 def visible_response(output):
@@ -91,7 +110,8 @@ def parse_reply(data, seconds):
                       ("total_tokens", "total_tokens")):
         if key in tokens:
             usage[name] = tokens[key]
-    for key, name in (("input_tokens_details", "cached_tokens"), ("output_tokens_details", "reasoning_tokens")):
+    for key, name in (("input_tokens_details", "cached_tokens"), ("input_tokens_details", "cache_write_tokens"),
+                      ("output_tokens_details", "reasoning_tokens")):
         details = tokens.get(key) or {}
         if name in details:
             usage[name] = details[name]
@@ -128,7 +148,7 @@ def _client(config):
                        max_retries=config["max_retries"])
 
 
-async def generate(config, messages, tools=(), *, adapt_prompt=None, clients=None):
+async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=None, clients=None):
     sampling = config["sampling"]
     unsupported = [k for k, v in sampling.items() if k != "max_tokens" and v is not None]
     if unsupported:
@@ -154,6 +174,15 @@ async def generate(config, messages, tools=(), *, adapt_prompt=None, clients=Non
                       reasoning={"effort": config["reasoning"]["effort"]})
         if prompt.tools:
             params["tools"] = prompt.tools
+        if cache_cuts is not None:
+            params["extra_body"] = {"prompt_cache_options": {"mode": "explicit", "ttl": "30m"}}
+            user = prompt.input[-1]
+            blocks = cache_blocks(prompt.input[0]["content"], user["content"], cache_cuts, encoding)
+            if isinstance(blocks, list):
+                # Keep the fitted evidence intact if the block wrappers alone exceed the budget.
+                items = [*prompt.input[:-1], {**user, "content": blocks}]
+                if _input_length(items, prompt.tools, encoding) + budget <= context:
+                    params["input"] = items
         if clients is None:
             async with _client(config) as client:
                 result = await client.responses.create(**params)

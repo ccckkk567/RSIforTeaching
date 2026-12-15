@@ -18,12 +18,13 @@ async def teacher_session():
             await client.close()
 
 
-async def generate(config, messages, tools=(), *, adapt_prompt=None):
+async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=None):
     provider = config.get("provider", "tinker")
     if provider == "tinker":
         from rsiforteaching.integrations import tinker
         return await tinker.generate(config, messages, tools, adapt_prompt=adapt_prompt)
     if provider == "azure_responses":
         from rsiforteaching.integrations import azure_openai
-        return await azure_openai.generate(config, messages, tools, adapt_prompt=adapt_prompt, clients=_session.get())
+        return await azure_openai.generate(config, messages, tools, adapt_prompt=adapt_prompt,
+                                           cache_cuts=cache_cuts, clients=_session.get())
     raise ValueError(f"Unsupported teacher provider: {provider}")

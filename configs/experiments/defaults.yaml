@@ -30,6 +30,7 @@ student:
 
 teacher:
   seed_skills_dir: null
+  prompt_cache: ordered
   evolution_max_tokens: 32768
   model: moonshotai/Kimi-K3.1-Pro:peft:262144
   renderer: null
