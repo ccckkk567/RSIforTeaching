@@ -2,9 +2,7 @@
 set +x
 set -eo pipefail
 umask 077
-if [[ ${CONDA_DEFAULT_ENV:-} == base ]]; then conda deactivate; fi
-unset PYTHONPATH PYTHONHOME VIRTUAL_ENV
-source configs/local/runtime.sh
+source scripts/appworld/environment.sh
 module purge
 module load "$PYTHON_MODULE"
 if (( ${#GPU_MODULES[@]} )); then module load "${GPU_MODULES[@]}"; fi

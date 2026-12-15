@@ -2,9 +2,7 @@
 set +x
 set -eo pipefail
 umask 077
-if [[ ${CONDA_DEFAULT_ENV:-} == base ]]; then conda deactivate; fi
-unset PYTHONPATH PYTHONHOME VIRTUAL_ENV
-source configs/local/runtime.sh
+source scripts/appworld/environment.sh
 export PYTHONNOUSERSITE=1
 export TMPDIR="$WORK/tmp/${SLURM_JOB_ID:?Run setup in a Slurm job}"
 mkdir -p "$WORK/envs" "$TMPDIR"
