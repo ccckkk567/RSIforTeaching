@@ -6,6 +6,7 @@ cd "${REPO:?Set REPO}"
 source configs/local/runtime.sh
 : "${ACCOUNT:?Set your assigned Orion account}"
 export WORK REPO
+unset AZURE_OPENAI_API_KEY TINKER_API_KEY
 log="$WORK/logs/rsi-v1.2"
 mkdir -p "$log"
 exec 9>"$log/submit.lock"
@@ -36,14 +37,7 @@ submit() {
     elif [[ $method == expert_sft && -n $dependency ]]; then
         opts+=(--dependency="afterok:$dependency" --kill-on-invalid-dep=yes)
     fi
-    local send_key=no
-    if [[ $method == expert || $method == ours || $method == static_teaching ]]; then
-        : "${AZURE_OPENAI_API_KEY:?Export the Azure key before submitting teacher jobs}"
-        send_key=yes
-    fi
-    job=$(
-        if [[ $send_key == yes ]]; then export AZURE_OPENAI_API_KEY; else unset AZURE_OPENAI_API_KEY; fi
-        sbatch --parsable -A "$ACCOUNT" -N 1 -n 1 --chdir="$REPO" -J "rsi-$label" \
+    job=$(sbatch --parsable -A "$ACCOUNT" -N 1 -n 1 --chdir="$REPO" -J "rsi-$label" \
         -o "$output" "${opts[@]}" scripts/orion/job.sbatch "$method" "$target" "$@")
     job=${job%%;*}
     [[ $job =~ ^[0-9]+$ ]]

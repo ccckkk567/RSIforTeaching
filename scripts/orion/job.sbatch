@@ -15,10 +15,7 @@ if [[ -n ${PYTHON_MODULE:-} ]]; then
     module purge
     module load "$PYTHON_MODULE"
 fi
-case "$method" in
-    static_teaching|ours|expert) : "${AZURE_OPENAI_API_KEY:?Missing Azure credentials}" ;;
-    *) unset AZURE_OPENAI_API_KEY ;;
-esac
+unset AZURE_OPENAI_API_KEY TINKER_API_KEY
 case "$target" in
     alf08|alf4|alfworld|manifests|download)
         bench=alfworld
@@ -66,7 +63,7 @@ if [[ $method == expert ]]; then
     source_dir=$("${cli[@]}" expert-path "${args[@]}")
     printf -v report '%s/round_%03d/collection.json' "$source_dir" "$n"
     if [[ ! -s $report ]]; then
-        "${cli[@]}" collect-expert "${args[@]}" --round "$n"
+        "$python" scripts/orion/azure_key.py collect-expert "${args[@]}" --round "$n"
     fi
     echo "$report" > "$WORK/logs/rsi-v1.2/$bench-$n.ready"
     exit 0
@@ -93,4 +90,7 @@ with socket.socket() as sock:
 ')
 RSI_STUDENT_API_KEY=$("$python" -c 'import secrets; print(secrets.token_hex(32))')
 export RSI_STUDENT_API_URL RSI_STUDENT_API_KEY
+if [[ $method == ours || $method == static_teaching ]]; then
+    exec "$python" scripts/orion/azure_key.py run "${args[@]}" "$@"
+fi
 exec "${cli[@]}" run "${args[@]}" "$@"

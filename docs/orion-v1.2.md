@@ -70,18 +70,20 @@ grep '^R0 ' "$LOG"/rsi-*-base-*.out
 
 ## 3. 分组放行
 
-在当前终端通过受控方式设置 AZURE_OPENAI_API_KEY。不要把值写进脚本、命令参数或日志。仅 Static、Ours 和 CPU 采集接收密钥。下面示例使用静默输入。选一组命令执行。
+首次使用或轮换 Azure Key 时，在个人工作目录对应的 Orion 终端静默输入。set 只更新 $WORK/dep-prep-credentials.env 中的 AZURE_OPENAI_API_KEY，保留原有 Tinker 等条目，文件权限为 600。同一 Linux 账号的其他使用者仍能读取该文件。check 只检查本地配置，不验证服务。
 
 ```bash
-set +x
-read -rs -p 'Azure key ' AZURE_OPENAI_API_KEY
-echo
-export AZURE_OPENAI_API_KEY
-bash scripts/orion/submit.sh release alf08 alf4 app4
-unset AZURE_OPENAI_API_KEY
+"$CONTROL/bin/python" scripts/orion/azure_key.py set
+"$CONTROL/bin/python" scripts/orion/azure_key.py check
 ```
 
-分批时先设置好同一环境变量，按实际确认情况分别执行。
+提交时无需 export 密钥。Static、Ours 和需要补采的 Expert 作业在计算节点按名称读取 Azure Key，不执行凭据文件内的命令。全部放行时执行
+
+```bash
+bash scripts/orion/submit.sh release alf08 alf4 app4
+```
+
+分批时按实际确认情况分别执行。
 
 ```bash
 bash scripts/orion/submit.sh release alf4 app4
