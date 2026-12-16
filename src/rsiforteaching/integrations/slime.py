@@ -100,10 +100,21 @@ async def train_student(root, config, dataset, n, resume=False):
     if resume:
         step = int(tracker.read_text().strip())
         cursor = save / "rollout" / f"global_dataset_state_dict_{step}.pt"
-        if not (save / f"iter_{step:07d}").is_dir():
+        iteration = save / f"iter_{step:07d}"
+        if not iteration.is_dir() or not any(p.is_file() and p.stat().st_size for p in iteration.rglob("*")):
             raise FileNotFoundError(f"Missing Megatron checkpoint for rollout {step}")
-        if not cursor.is_file():
+        if not cursor.is_file() or not cursor.stat().st_size:
             raise FileNotFoundError(f"Missing same-round dataset cursor: {cursor}")
+        if epoch_save:
+            if step not in (interval - 1, 2 * interval - 1):
+                raise ValueError(f"Unexpected epoch checkpoint at rollout {step}")
+            for end in range(interval - 1, step + 1, interval):
+                model = directory / f"hf_{end}"
+                if not (model / "config.json").is_file() or not any(model.glob("*.safetensors")):
+                    raise FileNotFoundError(f"Incomplete HF export at {model}")
+            if step == interval - 1 and ((directory / f"hf_{2 * interval - 1}").exists()
+                                         or (save / f"iter_{2 * interval - 1:07d}").exists()):
+                raise ValueError(f"Found partial E2 files after the E1 checkpoint in {directory}; inspect before resuming")
         cmd.extend(["--start-rollout-id", str(step + 1)])
     start = time.monotonic()
     log_path = current_attempt.get() / f"train-round-{n:03}.log"

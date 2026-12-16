@@ -176,23 +176,26 @@ def advance_round(root, config, n, **fields):
 
 
 @teacher_session()
-async def run_experiment(root, config, stop_after=None, resume_training=False):
+async def run_experiment(root, config, stop_after=None, resume_training=False, *, through_round=None):
     with attempt(root, config):
         for path in root.glob("evaluations/*/*/metrics.json"):
             read_evaluation(path)
         for path in root.glob("rollouts/*/result.json"):
             require_valid_report(read(path))
         with reporting(root, config) as reporter:
-            return await _run_stages(root, config, stop_after, resume_training, reporter)
+            return await _run_stages(root, config, stop_after, resume_training, reporter, through_round)
 
 
-async def _run_stages(root, config, stop_after, resume_training, reporter):
+async def _run_stages(root, config, stop_after, resume_training, reporter, through_round=None):
     service = StudentService(root, config)
     try:
         while True:
             state = read(root / "state.json")
             stage, n, current = state["stage"], state["round"], state["student"]
             if stage == "done":
+                break
+            if through_round is not None and n > through_round:
+                print(f"R{through_round} complete. R{n} not started.", flush=True)
                 break
             dataset_path = root / "datasets" / f"round_{n:03}" / "dataset.json"
             checkpoint_path = root / "checkpoints" / f"round_{n:03}" / "checkpoint.json"
@@ -233,9 +236,10 @@ async def _run_stages(root, config, stop_after, resume_training, reporter):
                 await service.activate(checkpoint)
                 update(root, student=checkpoint, stage="dev")
             elif stage == "dev":
-                await evaluate_student(root, config, "dev", n, current)
-                if dual:
-                    await evaluate_student(root, config, "official_dev", n, current)
+                for split in (("dev", "official_dev") if dual else ("dev",)):
+                    score = await evaluate_student(root, config, split, n, current)
+                    if dual:
+                        print(f"R{n} {split}: n={score['total']} success={score['success_rate']:.2%}", flush=True)
                 if state["method"] == "ours":
                     update(root, stage="feedback")
                 else:

@@ -150,14 +150,37 @@ async def dispatch(args):
         return str(run_dir(config))
     if args.command == "teach" and config["method"] == "base":
         raise ValueError("base has no teaching stage")
+    through = getattr(args, "through_round", None)
+    if through is not None and (config["method"] == "base" or not 1 <= through <= config["rounds"]):
+        raise ValueError("--through-round requires a configured training round")
     if args.resume_training and not args.resume:
         raise ValueError("--resume-training requires --resume")
-    root = open_run(config, args.resume)
-    if args.resume_training and read(root / "state.json")["stage"] != "train":
+    recover = getattr(args, "resume_if_exists", False)
+    resume = args.resume
+    if recover:
+        target = run_dir(config)
+        resume = (target / "state.json").is_file()
+        if not resume and target.exists() and any(target.iterdir()):
+            raise ValueError(f"Run files without state.json, inspect before starting: {target}")
+    root = open_run(config, resume)
+    state = read(root / "state.json")
+    if args.resume_training and state["stage"] != "train":
         raise ValueError("--resume-training requires an interrupted train stage")
-    if args.command == "teach" and read(root / "state.json")["stage"] not in ("baseline", "teaching"):
+    if args.command == "teach" and state["stage"] not in ("baseline", "teaching"):
         raise ValueError("teach starts at baseline or teaching")
-    return await run_experiment(root, config, "teaching" if args.command == "teach" else None, args.resume_training)
+    if through is not None and (state["round"] > through or state["stage"] == "done"):
+        print(f"Already past R{through}, skipping {root}", flush=True)
+        return state
+    resume_training = args.resume_training
+    if recover and state["stage"] == "train":
+        directory = root / "checkpoints" / f"round_{state['round']:03}"
+        # train_student checks the matching iteration and dataset cursor before launching Slime.
+        resume_training = (directory / "megatron/latest_checkpointed_iteration.txt").is_file()
+    if recover:
+        print(f"{'Resume' if resume else 'Start'} R{state['round']} {state['stage']} "
+              f"resume_training={resume_training} through_round={through}", flush=True)
+    return await run_experiment(root, config, "teaching" if args.command == "teach" else None,
+                                resume_training, through_round=through)
 
 
 def main():
@@ -189,7 +212,12 @@ def main():
             sub.add_argument("--expert-root")
             if name in ("path", "expert-path"):
                 continue
-            sub.add_argument("--resume", action="store_true")
+            mode = sub.add_mutually_exclusive_group()
+            mode.add_argument("--resume", action="store_true")
+            if name == "run":
+                mode.add_argument("--resume-if-exists", action="store_true",
+                                  help="Start a missing Run or recover its saved stage and training checkpoint")
+                sub.add_argument("--through-round", type=int, help="Pause before the following round of this Run")
             sub.add_argument("--resume-training", action="store_true", help="Restore the active round's training checkpoint")
     for name in ("export-sft", "train"):
         sub = subs.add_parser(name)

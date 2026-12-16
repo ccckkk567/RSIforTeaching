@@ -6,6 +6,8 @@ from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import Mock, patch
 
+from rsiforteaching.attempts import current_attempt
+from rsiforteaching.cli import dispatch
 from rsiforteaching.config import load_config, run_dir
 from rsiforteaching.data.dataset import export_sft_dataset
 from rsiforteaching.data.expert import collect_expert, expert_root
@@ -13,7 +15,7 @@ from rsiforteaching.data.manifests import task_order
 from rsiforteaching.data.records import Response, Selection
 from rsiforteaching.data.trajectory import Trajectory
 from rsiforteaching.evaluation.collect import collect
-from rsiforteaching.integrations.slime import epoch_results
+from rsiforteaching.integrations.slime import epoch_results, train_student
 from rsiforteaching.state import append, read, rows, update, write
 from rsiforteaching.student.harness import build_request
 from rsiforteaching.training.accounting import account_update
@@ -44,6 +46,87 @@ class Formal(IsolatedAsyncioTestCase):
             self.assertEqual(task_order(tasks, self.config, "teaching", n), expected)
             self.assertEqual(task_order(tasks, self.config, "dev", n), tasks)
         self.assertEqual(task_order(tasks, {"teaching": {}}, "teaching", 1), tasks)
+
+    async def test_r1_stops_after_both_evaluations_and_learning(self):
+        cfg = self.config
+        mod = "rsiforteaching.workflows.experiment"
+        for method in ("expert_sft", "static_teaching", "ours"):
+            cfg["method"] = method
+            root = run_dir(cfg)
+            initialize(root, cfg)
+            update(root, round=1, stage="dev", previous_dev=0)
+            write(root / "datasets/round_001/dataset.json", {"sources": []})
+            write(root / "checkpoints/round_001/checkpoint.json", {})
+            for n in (0, 1):
+                write(root / f"evaluations/dev/dev-round-{n:03}/metrics.json", {})
+            with (patch(mod + ".StudentService.activate"),
+                  patch(mod + ".evaluate_student", return_value={"total": 3, "success_rate": 0}) as evaluate,
+                  patch(mod + ".TeacherLearning.learn_from_student") as learn,
+                  patch(mod + ".summarize_interaction", return_value={}),
+                  patch(mod + ".summarize_sft_data", return_value={}),
+                  patch(mod + ".diagnostics", return_value={}),
+                  patch(mod + ".run_teaching", return_value=None) as teach):
+                state = await _run_stages(root, cfg, None, False, None, through_round=1)
+                self.assertEqual((state["stage"], state["round"], state["previous_dev"]), ("teaching", 2, 1))
+                self.assertEqual([c.args[2] for c in evaluate.await_args_list], ["dev", "official_dev"])
+                self.assertEqual(learn.await_count, int(method == "ours"))
+                teach.assert_not_called()
+                await _run_stages(root, cfg, "teaching", False, None)
+                self.assertEqual(teach.await_args.args[2], 2)
+
+    async def test_r1_recovery_uses_the_saved_stage(self):
+        cfg = self.config
+        cfg["inference"]["python"] = "inference-python"
+        cfg["training"].update(python="training-python", slime_path=str(self.root))
+        root = run_dir(cfg)
+        args = SimpleNamespace(command="run", config=None, method="ours", local=None, student=None,
+                               name=None, seed=42, condition=None, shared_r0=None, expert_root=None,
+                               resume=False, resume_training=False, resume_if_exists=True, through_round=1)
+        with (patch("rsiforteaching.cli.load_config", return_value=cfg),
+              patch("rsiforteaching.cli.run_experiment") as run):
+            await dispatch(args)
+            self.assertEqual(read(root / "state.json")["stage"], "baseline")
+            self.assertEqual(cfg["rounds"], 3)
+            update(root, round=1, stage="train")
+            await dispatch(args)
+            run.assert_awaited_with(root, cfg, None, False, through_round=1)
+            tracker = root / "checkpoints/round_001/megatron/latest_checkpointed_iteration.txt"
+            tracker.parent.mkdir(parents=True)
+            tracker.write_text("40")
+            await dispatch(args)
+            run.assert_awaited_with(root, cfg, None, True, through_round=1)
+            update(root, stage="dev")
+            await dispatch(args)
+            run.assert_awaited_with(root, cfg, None, False, through_round=1)
+            update(root, stage="teaching", round=2, previous_dev=1)
+            run.reset_mock()
+            await dispatch(args)
+            run.assert_not_called()
+
+    async def test_epoch_resume_requires_matching_files(self):
+        cfg = self.config
+        cfg["training"].update(slime_path=str(self.root), python="train", nodes=1, gpus_per_node=1)
+        self.addCleanup(current_attempt.reset, current_attempt.set(self.root))
+        data = dict(student=str(self.root), samples=16, path="train.jsonl")
+        directory = self.root / "checkpoints/round_001"
+        save = directory / "megatron"
+        write(save / "iter_0000001/common.pt", {})
+        (save / "latest_checkpointed_iteration.txt").write_text("1")
+        with patch("asyncio.create_subprocess_exec", side_effect=RuntimeError("captured")) as launch:
+            with self.assertRaisesRegex(FileNotFoundError, "cursor"):
+                await train_student(self.root, cfg, data, 1, resume=True)
+            write(save / "rollout/global_dataset_state_dict_1.pt", {})
+            write(directory / "hf_1/config.json", {})
+            write(directory / "hf_1/model.safetensors", {})
+            with self.assertRaisesRegex(RuntimeError, "captured"):
+                await train_student(self.root, cfg, data, 1, resume=True)
+            args = launch.call_args.args
+            self.assertEqual(args[args.index("--start-rollout-id") + 1], "2")
+            self.assertEqual(args[args.index("--load") + 1], str(save))
+            (directory / "hf_3").mkdir()
+            with self.assertRaisesRegex(ValueError, "partial E2"):
+                await train_student(self.root, cfg, data, 1, resume=True)
+            launch.assert_awaited_once()
 
     async def test_partial_shared_r0(self):
         cfg = self.config

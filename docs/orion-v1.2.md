@@ -111,6 +111,24 @@ quota -s
 
 df 只能显示文件系统剩余空间。quota 若只显示个人限额或无输出，还要向项目方核对 scratch 项目剩余额度。约 350 GB 只覆盖 HF。按每次保存 4B 状态 50 GB、0.8B 状态 10 GB 粗估，两种尺寸各 36 份 Megatron 状态另需约 2.16 TB。按实际保存大小调整放行规模，保留已有权重和恢复状态。
 
+### 只运行或恢复 R1
+
+已有共享 R0 和两套 R1 Expert 示范时，先确认旧作业已退出，再在已同步的 main 执行。只选部分组时保留对应组名即可。
+
+```bash
+bash scripts/orion/submit.sh r1 alf08 alf4 app08 app4
+```
+
+每组提交 Expert SFT、Static Teaching、Ours 各一份，默认申请单卡 `testqueue,h200p`。按这三种方法的顺序，0.8B 时限为 2、3、4 小时，4B 为 3、4、6 小时，可显式设置 GPU_TIME。命令只检查 R1 的 json_schema 示范，不补采。跳过队列中的同名或同 ID 作业及上次日志已确认完成 R1 的作业。旧作业仍在运行时先等它退出，随后重跑同一提交命令即可。
+
+计算节点通过 `python -m rsiforteaching.cli run --through-round 1 --resume-if-exists` 执行，保留 Run 的三轮配置。不要用 `python -` 通过标准输入运行工作流，ALFWorld 的 spawn 子进程需要重新导入主模块。
+
+- 无状态且目录为空或不存在时新建。已有状态时检查配置，并从原目录的新 Attempt 继续。
+- 在 train 阶段先复用已发布的 checkpoint.json。中断在 E1 前且只有统计文件时从本轮起点重跑 SFT。已有迭代时按 tracker 检查模型、游标和 HF 导出，缺失或出现未完成的 E2 保存时停止检查，不删除文件。
+- 在 activate、dev 或 feedback 阶段恢复时不重新训练。两套评测和 Ours 慢反馈结束后停在 `round=2, stage=teaching`，尚未执行 R2。已越过 R1 时不再创建 Attempt。普通 `resume` 默认会继续后续轮次。
+
+### 连续运行三轮
+
 各组简报正常、现场条件满足后按组放行。全部放行时执行
 
 ```bash

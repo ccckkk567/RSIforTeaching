@@ -13,7 +13,7 @@ expert_log="$log/$expert_format"
 mkdir -p "$expert_log"
 exec 9>"$log/submit.lock"
 flock -n 9 || { echo "Another submission is in progress" >&2; exit 1; }
-action=${1:?Specify prepare, start, r0, expert, release, resume, retry, or collect}
+action=${1:?Specify prepare, start, r0, expert, r1, release, resume, retry, or collect}
 shift
 
 group() {
@@ -118,6 +118,45 @@ launch() {
 declare -A submitted=()
 dependency=
 case "$action" in
+    r1)
+        (( $# > 0 )) || exit 2
+        # Only reuse the existing R1 collections. Never schedule paid collection retries here.
+        for g in "$@"; do
+            group "$g"
+            ready="$expert_log/$bench-1.ready"
+            [[ -s $ready && -s $(<"$ready") ]] || { echo "Missing R1 Expert collection: $bench" >&2; exit 1; }
+        done
+        queue=$(squeue -h -r -u "$USER" -o '%i %j')
+        declare -A active=()
+        while read -r id name; do
+            [[ -n $id && -n $name ]] || continue
+            active[$id]=1
+            active[$name]=1
+        done <<< "$queue"
+        for g in "$@"; do
+            for m in expert_sft static_teaching ours; do
+                label="$g-$m"
+                last=none
+                if [[ -s $log/$label.id ]]; then last=$(<"$log/$label.id"); fi
+                if [[ -n ${active[$last]:-} || -n ${active[rsi-$label]:-} ]]; then
+                    echo "$label active; skipping"
+                    continue
+                fi
+                previous="$log/rsi-$label-$last.out"
+                if [[ -f $previous ]] && grep -Fxq 'R1 complete. R2 not started.' "$previous"; then
+                    echo "$label R1 already complete; skipping"
+                    continue
+                fi
+                case "$g-$m" in
+                    *08-expert_sft) hours=2 ;;
+                    *4-expert_sft|*08-static_teaching) hours=3 ;;
+                    *4-static_teaching|*08-ours) hours=4 ;;
+                    *4-ours) hours=6 ;;
+                esac
+                GPU_TIME=${GPU_TIME:-$hours:00:00} submit "$label" gpu "$m" "$g" --through-round 1 --resume-if-exists
+                active[rsi-$label]=1
+            done
+        done ;;
     prepare)
         [[ $# == 0 || ${1:-} == download ]] || exit 2
         submit prepare cpu prepare "${1:-manifests}" ;;
