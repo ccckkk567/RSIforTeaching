@@ -1,8 +1,9 @@
 import json
 import unittest
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import ModuleType
 from unittest.mock import AsyncMock, Mock, patch
 
 from rsiforteaching.attempts import current_attempt
@@ -16,10 +17,12 @@ from rsiforteaching.evaluation.metrics import summarize
 from rsiforteaching.integrations import appworld
 from rsiforteaching.interaction.appworld_rollout import python_action, run_rollout
 from rsiforteaching.interaction.controller import choose
-from rsiforteaching.state import read, rows, write
+from rsiforteaching.state import append, read, rows, update, write
 from rsiforteaching.student.harness import build_request
 from rsiforteaching.teacher.harness import Teacher, validate_demonstration
+from rsiforteaching.teacher.skills import snapshot
 from rsiforteaching.workflows.experiment import evaluate_student, initialize
+from scripts.appworld.worker import execute_step
 
 
 class AppWorldTest(unittest.IsolatedAsyncioTestCase):
@@ -81,9 +84,50 @@ class AppWorldTest(unittest.IsolatedAsyncioTestCase):
         worker.assert_awaited_once_with("evaluate")
         self.assertIsNone(next(rows(self.root / "long/trajectory.jsonl"))["accepted"])
 
+    def test_worker_action_scope(self):
+        bindings = Mock()
+
+        class Requester:
+            def __init__(self):
+                bindings()
+
+            def query(self):
+                return "ok"
+
+        module = ModuleType("appworld.requester")
+        module.Requester = alias = Requester
+        original = Requester.__init__
+        world = Mock(apis=Requester())
+
+        def execute(code):
+            if code == "query":
+                return world.apis.query()
+            if code == "overwrite":
+                world.apis = module
+                return world.apis.Requester()
+            with self.assertRaises(PermissionError):
+                alias()
+            return "Execution failed. Traceback: PermissionError"
+
+        def completed():
+            self.assertIs(Requester.__init__, original)
+            return False
+
+        world.execute.side_effect = execute
+        world.task_completed.side_effect = completed
+        with patch.dict("sys.modules", {"appworld": ModuleType("appworld"), "appworld.requester": module}):
+            output, done = execute_step(world, "construct")
+            self.assertFalse(done)
+            self.assertIn("PermissionError", output)
+            self.assertEqual(execute_step(world, "query"), ("ok", False))
+            with self.assertRaises(PermissionError):
+                execute_step(world, "overwrite")
+            self.assertIs(world.apis, module)
+            self.assertIs(Requester.__init__, original)
+            bindings.assert_called_once_with()
+
     @staticmethod
-    @asynccontextmanager
-    async def session(config, directory):
+    def fake_request():
         async def request(op, **fields):
             if op == "start":
                 request.task = fields["task_id"]
@@ -95,7 +139,11 @@ class AppWorldTest(unittest.IsolatedAsyncioTestCase):
             if op == "evaluate":
                 return dict(success=request.task != "scene_3")
             raise AssertionError(op)
-        yield request
+        return request
+
+    @asynccontextmanager
+    async def session(self, config, directory):
+        yield self.fake_request()
 
     @staticmethod
     async def select(method, request, student, teacher):
@@ -103,17 +151,26 @@ class AppWorldTest(unittest.IsolatedAsyncioTestCase):
         code = "bad()" if len(request.messages) == 2 else "```python\napis.supervisor.complete_task()\n```"
         return Selection(source="student", accepted=Response(content=code))
 
-    async def worker_trial(self, proc, output, rc, *, close_ack=True):
+    def worker_process(self, proc, *, fail_step=None, stuck=False, timeout_rc=None, close_ack=True):
+        request = self.fake_request()
+
         async def wait():
             proc.stdin.close.assert_called_once_with()
-            if close_ack and not proc.terminate.called:
+            if request.task == fail_step:
+                if stuck:
+                    raise TimeoutError
+                proc.returncode = 1
+            elif timeout_rc is not None and not proc.terminate.called:
                 raise TimeoutError
-            proc.returncode = rc
-            return rc
+            else:
+                proc.returncode = timeout_rc or 0
+            return proc.returncode
 
         async def readline():
             message = json.loads(proc.stdin.write.call_args.args[0])
             op = message.pop("op")
+            if op == "step" and request.task == fail_step:
+                return b""
             if op == "close":
                 return b'{"op":"close"}\n' if close_ack else b""
             reply = await request(op, **message)
@@ -122,11 +179,24 @@ class AppWorldTest(unittest.IsolatedAsyncioTestCase):
         proc.wait = AsyncMock(side_effect=wait)
         proc.stdin.drain = AsyncMock()
         proc.stdout.readline = AsyncMock(side_effect=readline)
-        async with self.session(self.cfg, output) as request:
-            with patch.dict("os.environ", {"WORK": str(self.root), "IMAGE": "test.sif"}), \
-                    patch.object(appworld.asyncio, "create_subprocess_exec", return_value=proc), \
-                    patch.object(appworld, "choose", self.select):
-                await appworld.trial(self.root, output, self.cfg, "dev", 0, "scene_3", self.model, None)
+        return proc
+
+    @contextmanager
+    def workers(self, fail_step=None, *, stuck=False, proc=None):
+        def launch(*args, **kwargs):
+            if proc is not None:
+                return proc
+            return self.worker_process(Mock(pid=123, returncode=None), fail_step=fail_step, stuck=stuck)
+
+        with patch.dict("os.environ", {"WORK": str(self.root), "IMAGE": "test.sif"}), \
+                patch.object(appworld.asyncio, "create_subprocess_exec", side_effect=launch) as spawn, \
+                patch.object(appworld, "choose", self.select):
+            yield spawn
+
+    async def worker_trial(self, proc, output, rc, *, close_ack=True):
+        self.worker_process(proc, timeout_rc=rc if close_ack else None, close_ack=close_ack)
+        with self.workers(proc=proc):
+            await appworld.trial(self.root, output, self.cfg, "dev", 0, "scene_3", self.model, None)
 
     async def test_worker_exit_timeout(self):
         for rc in (143, 1):
@@ -168,12 +238,69 @@ class AppWorldTest(unittest.IsolatedAsyncioTestCase):
         proc.terminate.assert_not_called()
         proc.kill.assert_not_called()
 
-    async def test_resume_failure_and_repaired_steps(self):
+    async def test_step_eof_finishes_split_and_resumes_only_missing_task(self):
+        directory = self.root / "evaluations/dev/dev-round-000"
+        output = directory / "rollouts"
+        self.cfg["evaluation"]["concurrency"] = 2
+        with self.workers("scene_1"), self.assertRaisesRegex(RuntimeError, "dev round 0: 1/3 missing") as raised:
+            await evaluate_student(self.root, self.cfg, "dev", 0, self.model)
+        failure, = output.glob("*/failure.json")
+        self.assertIn(str(failure.parent), str(raised.exception))
+        self.assertIn("rc=1", str(raised.exception))
+        self.assertIn("step (EOF)", read(failure)["exception"])
+        self.assertCountEqual([read(p)["task"] for p in output.glob("*/result.json")], self.tasks[1:])
+        self.assertFalse((directory / "metrics.json").exists())
+
+        with self.workers() as spawn:
+            score = await evaluate_student(self.root, self.cfg, "dev", 0, self.model)
+        self.assertEqual(spawn.await_count, 1)
+        self.assertTrue(failure.is_file())
+        self.assertEqual((score["total"], score["tgc_percent"], score["sgc_percent"]), (3, 66.7, 0.0))
+
+        # A pipe EOF alone cannot authorize continuing with a live child.
+        with self.workers("scene_1", stuck=True), self.assertRaises(ExceptionGroup) as raised:
+            await evaluate_student(self.root, self.cfg, "test_challenge", 0, self.model)
+        error, = raised.exception.exceptions
+        self.assertIsInstance(error, appworld.WorkerStepError)
+        self.assertIsNone(error.reaped_returncode)
+
+    @staticmethod
+    def fake_learning():
         learning = Mock()
         learning.drain_pending = AsyncMock()
+
         def reflect(report):
             write(Path(report["directory"]) / "reflection.json", {"experience_ids": []})
+
         learning.submit_reflection.side_effect = reflect
+        return learning
+
+    async def test_step_eof_pauses_teaching_at_saved_batch(self):
+        self.cfg["learning"]["batch"] = 2
+        learning = self.fake_learning()
+        with self.workers("scene_1"), self.assertRaisesRegex(RuntimeError, "teaching round 1: 1/2 missing"):
+            await appworld.run_job(self.root, self.cfg, "teaching", 1, learning)
+        learning.drain_pending.assert_awaited_once_with()
+        learning.submit_reflection.assert_called_once()
+        self.assertEqual(learning.submit_reflection.call_args.args[0]["task"], "scene_2")
+        self.assertEqual([r["task"] for r in rows(self.root / "demonstrations/index.jsonl")], ["scene_2"])
+        self.assertFalse((self.root / "batches/round-001-batch-002.json").exists())
+
+        # A newer teacher and memory must be visible only to the next batch.
+        snapshot(self.root, 1).mkdir(parents=True)
+        append(self.root / "memory/experiences.jsonl", {"seq": 1, "id": "new"})
+        update(self.root, version=1, consumed_memory=1)
+        with self.workers() as spawn:
+            reports = await appworld.run_job(self.root, self.cfg, "teaching", 1, learning)
+        self.assertEqual(spawn.await_count, 2)
+        self.assertEqual(learning.submit_reflection.call_count, 3)
+        for report, expected in zip(reports, (0, 0, 1), strict=True):
+            task = read(Path(report["directory"]) / "task.json")
+            self.assertEqual((task["teacher_version"], task["memory_after"], task["memory_through"]),
+                             (expected, expected, expected))
+
+    async def test_resume_failure_and_repaired_steps(self):
+        learning = self.fake_learning()
         with patch.object(appworld, "session", self.session), patch.object(appworld, "choose", self.select):
             reports = await appworld.run_job(self.root, self.cfg, "teaching", 1, learning)
         self.assertTrue(reports[-1]["agent"]["completed"])

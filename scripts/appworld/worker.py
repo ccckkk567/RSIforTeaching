@@ -4,6 +4,23 @@ import os
 import sys
 
 
+def execute_step(world, code):
+    from appworld.requester import Requester
+
+    def deny_init(*args, **kwargs):
+        raise PermissionError("Requester initialization is disabled during an action.")
+
+    # A new Requester rebinds the databases for the entire worker. Patch the
+    # class itself so existing aliases and ApiCollection.load use the same guard.
+    original = Requester.__init__
+    try:
+        Requester.__init__ = deny_init
+        output = world.execute(code)
+    finally:
+        Requester.__init__ = original
+    return output, world.task_completed()
+
+
 def main():
     protocol = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
     os.dup2(2, 1)
@@ -28,8 +45,7 @@ def main():
                 public = {k: getattr(task.supervisor, k) for k in ("first_name", "last_name", "email", "phone_number")}
                 send(op, instruction=task.instruction, supervisor=public, scenario_id=task.generator_id)
             elif op == "step":
-                output = world.execute(request["code"])
-                completed = world.task_completed()
+                output, completed = execute_step(world, request["code"])
                 error = output.startswith("Execution failed. Traceback:")
                 size = len(output)
                 if size > limit:

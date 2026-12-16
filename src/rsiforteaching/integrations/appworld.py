@@ -18,7 +18,16 @@ from rsiforteaching.state import append, read, rows, write
 from rsiforteaching.teacher.harness import Teacher
 
 
-async def _reap_worker(proc, directory, *, grace):
+class WorkerStepError(RuntimeError):
+    """A step lost its worker pipe. Only session cleanup can confirm exit."""
+
+    def __init__(self, directory, reason):
+        super().__init__(f"Worker disconnected during step ({reason}), see {directory / 'worker.log'}")
+        self.directory = directory
+        self.reaped_returncode = None
+
+
+async def _reap_worker(proc, directory, *, failure):
     """One bounded cleanup pass for this trial's direct child."""
     async def wait(seconds):
         if proc.returncode is None:
@@ -29,7 +38,7 @@ async def _reap_worker(proc, directory, *, grace):
                 # The child can exit while wait() is still waiting for pipe EOF.
                 pass
 
-    if grace:
+    if failure is not None:
         await wait(10)
     allowed = {0}
     actions = []
@@ -44,7 +53,9 @@ async def _reap_worker(proc, directory, *, grace):
             actions.append(action)
             allowed.update(codes)
         await wait(5)
-    if proc.returncode not in allowed:
+    # A lost step has no score to keep. A crashed child can exit nonzero
+    # just before or just after EOF, and in either case it has exited.
+    if proc.returncode is None or (not isinstance(failure, WorkerStepError) and proc.returncode not in allowed):
         raise RuntimeError(f"AppWorld process_exit rc={proc.returncode} actions={actions}, see {directory / 'worker.log'}")
     return ",".join(actions) or "none"
 
@@ -64,10 +75,18 @@ async def session(config, directory):
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log, limit=1024 * 1024)
 
         async def request(op, **fields):
-            proc.stdin.write((json.dumps(dict(op=op, **fields), allow_nan=False) + "\n").encode())
-            await proc.stdin.drain()
-            line = await proc.stdout.readline()
+            payload = (json.dumps(dict(op=op, **fields), allow_nan=False) + "\n").encode()
+            try:
+                proc.stdin.write(payload)
+                await proc.stdin.drain()
+                line = await proc.stdout.readline()
+            except (BrokenPipeError, ConnectionResetError) as error:
+                if op == "step":
+                    raise WorkerStepError(directory, repr(error)) from error
+                raise
             if not line:
+                if op == "step":
+                    raise WorkerStepError(directory, "EOF")
                 raise RuntimeError(f"Worker exited during {op}, see {directory / 'worker.log'}")
             reply = json.loads(line)
             if reply.pop("op") != op:
@@ -97,15 +116,17 @@ async def session(config, directory):
             failure = error
             raise
         finally:
+            cleanup_ok = True
             if not stdin_closed:
                 try:
                     proc.stdin.close()
                 except Exception as error:
+                    cleanup_ok = False
                     failure.add_note(f"Closing worker stdin failed: {error!r}")
             if exit_timeout or (failure is not None and proc.returncode is None):
                 # Shield just the remaining bounded waits. Cancellation must
                 # propagate after this same cleanup task, never restart it.
-                cleanup = asyncio.create_task(_reap_worker(proc, directory, grace=not exit_timeout))
+                cleanup = asyncio.create_task(_reap_worker(proc, directory, failure=failure))
                 try:
                     actions = await asyncio.shield(cleanup)
                 except asyncio.CancelledError as cancelled:
@@ -118,12 +139,15 @@ async def session(config, directory):
                     if failure is None:
                         error.add_note(f"AppWorld process_exit rc={proc.returncode}, see {directory / 'worker.log'}")
                         raise
+                    cleanup_ok = False
                     failure.add_note(f"Worker cleanup failed: {error!r}")
                 else:
                     if exit_timeout:
                         logging.getLogger(__name__).warning(
                             "appworld_worker_exit_timeout rollout_id=%s pid=%s timeout_rc=%s actions=%s final_rc=%s",
                             directory.name, proc.pid, timeout_rc, actions, proc.returncode)
+            if isinstance(failure, WorkerStepError) and cleanup_ok:
+                failure.reaped_returncode = proc.returncode
             if failure is not None and stage:
                 failure.add_note(f"AppWorld {stage} rc={proc.returncode}, see {directory / 'worker.log'}")
 
@@ -195,7 +219,13 @@ async def run_job(root, config, phase, round_no, learning=None):
     async def collect(task, view):
         async with capacity:
             if task not in completed:
-                completed[task] = await trial(root, output, config, phase, round_no, task, checkpoint, view)
+                try:
+                    completed[task] = await trial(root, output, config, phase, round_no, task, checkpoint, view)
+                except WorkerStepError as error:
+                    if error.reaped_returncode is None:
+                        raise
+                    failures.append(f"{error.directory} (rc={error.reaped_returncode})")
+                    return
             r = completed[task]
             if teaching and r["task_success"] and r["id"] not in indexed:
                 append(index, r)
@@ -208,10 +238,16 @@ async def run_job(root, config, phase, round_no, learning=None):
     size = config["learning"]["batch"] if teaching else len(tasks)
     for start in range(0, len(tasks), size):
         group = tasks[start:start + size]
+        failures = []
         view = batch_view(root, config, round_no, start // size + 1, group) if teaching else None
         async with asyncio.TaskGroup() as tg:
             for task in group:
                 tg.create_task(collect(task, view))
         if learning:
             await learning.drain_pending()
+        missing = sum(task not in completed for task in group)
+        if missing:
+            raise RuntimeError(
+                f"Incomplete AppWorld {phase} round {round_no}: {missing}/{len(group)} missing results. "
+                f"Failed rollouts: {', '.join(failures)}. Check worker.log and resume the same run.")
     return [completed[task] for task in tasks]

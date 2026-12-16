@@ -149,9 +149,27 @@ cat "$RUN/state.json"
 ls "$RUN/logs/attempts"
 ```
 
-比较 evaluations/dev/ 下 dev-round-000 与 dev-round-001 的 metrics.json。rollouts/ 下的 trajectory.jsonl 保存采纳动作和观察，teaching_log.jsonl 保存私有决策和草稿，worker.log 记录环境诊断。缺少有效评分的异常会写 failure.json 并中止。恢复会补齐缺失结果、演示索引和反思。datasets/round_001/dataset.json 记录监督步数，少于 8 步停在 export，查看失败分布后再决定是否开新实验。不要复制样本。训练结果在 checkpoints/round_001/checkpoint.json，慢反馈在 evaluations/dev/feedback_001.json 和 evolution/。
+比较 evaluations/dev/ 下 dev-round-000 与 dev-round-001 的 metrics.json。rollouts/ 下的 trajectory.jsonl 保存采纳动作和观察，teaching_log.jsonl 保存私有决策和草稿，worker.log 记录环境诊断。datasets/round_001/dataset.json 记录监督步数，少于 8 步停在 export，查看失败分布后再决定是否开新实验。不要复制样本。训练结果在 checkpoints/round_001/checkpoint.json，慢反馈在 evaluations/dev/feedback_001.json 和 evolution/。
 
-续跑时只启动一个进程，沿用原配置并按需重新注入 Azure 凭据。以下命令按阶段选择，在计算节点执行。
+### 动作和单题异常
+
+所有方法共用同一 Worker。新建 `Requester` 可能改变当前进程内各应用的数据库绑定。仅在 `world.execute(code)` 期间禁止再次初始化该类，包括通过 `ApiCollection.load()` 间接构造。未被动作代码处理的 `PermissionError` 由 AppWorld 按普通执行错误反馈，占用一步。任务未结束且仍有预算时可以继续。已有 API 实例仍可使用，学生自行覆盖的变量不会自动恢复。完成检查、官方评分和关闭均在此限制之外。
+
+若 `step` 管道断开且确认子进程已退出、清理无误，当前题留下 `failure.json` 和原始日志，不写成绩。评测继续完成当前 split，教学只完成当前批次并收尾已有反思。组末仍缺评分时作业以非零状态退出，列出缺题数和故障目录，不发布部分指标或进入下一批。无法确认进程退出、评分异常、模型服务错误和外部取消仍直接向上传播。
+
+查看故障目录的 `worker.log` 后，在同一 Run 按原配置续跑。已取得官方 `False` 评分且正常落盘的题也会复用。缺题从头建立新 trial，保留旧失败记录，补齐示范索引和反思。教学补题沿用所在批次保存的教师版本及 Memory 范围。跨版本复用前只核查开发集和共享 Expert 中可能受构造限制影响的动作，Test 只看聚合结果。
+
+### 选择恢复入口
+
+[Orion v1.2 正式实验](orion-v1.2.md) 使用完整题集。恢复 AppWorld 4B Base 前，确认原 Run 已有 `state.json` 且没有活动作业。设置 `WORK`、`REPO` 和 `ACCOUNT` 后，在仓库根目录提交一次。
+
+```bash
+GPU_QUEUE=testqueue,h200p GPU_TIME=06:00:00 bash scripts/orion/submit.sh resume app4 base
+```
+
+正式 Base 依次完成 18 题 Feedback、57 题 Official Dev 和 168 题 Test。前两份简报用于按组放行。
+
+下列命令用于本文开头的 Pilot。在计算节点按阶段选择一条，只启动一个进程，沿用原配置并按需重新注入 Azure 凭据。
 
 ```bash
 # 普通中断，包括反馈阶段
