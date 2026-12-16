@@ -69,7 +69,9 @@ grep '^R0 ' "$LOG"/rsi-*-base-*.out
 
 也可以分开提交。仅运行 Base 用 `bash scripts/orion/submit.sh r0 alf08 alf4 app08 app4`，仅采集用 `bash scripts/orion/submit.sh expert alfworld appworld`。后续 release 复用活动数组或完成的采集，只补缺失轮次。
 
-Orion 的 GPU 作业将 SGLang JIT 缓存放在 `$WORK/downloads/cache/sglang/jit`。启动推理时通过现场 inference-python 查询 CUDA_HOME，在作业临时目录给 CUDA 13 运行库补充链接名，供 `-lcudart` 使用。仅推理进程及其子进程使用这组库路径。不会修改共享 venv、训练启动器或已有 Run 配置。若启动失败，查看 Slurm 输出中 Starting student inference 指向的 inference.log，核对 `SGLang JIT libcudart.so ->` 行和最后的编译错误。对已创建 state.json 的 Base 用 `bash scripts/orion/submit.sh resume alf08 base` 等命令续跑。
+Orion 的 GPU 作业将 SGLang JIT 缓存放在 `$WORK/downloads/cache/sglang/jit`。推理启动器在作业临时目录给 CUDA 13 运行库和节点实际加载的 NVIDIA 驱动补充链接名，分别供 SGLang 的 `-lcudart` 和 FlashInfer 的 `-lcuda` 使用。驱动链接目录只加入推理进程的 `LIBRARY_PATH`，不改共享 venv、训练启动器或已有 Run 配置。
+
+若启动或采样失败，查看 Slurm 输出中 Starting student inference 指向的 inference.log，核对 `SGLang JIT libcudart.so ->`、`FlashInfer JIT libcuda.so ->` 和最后的链接错误。采样模块可能在服务就绪后才编译，需结合实际生成请求和评测进度确认。对已创建 state.json 的 Base 用 `bash scripts/orion/submit.sh resume alf08 base` 等命令续跑。
 
 Orion 正式 Expert 采集和训练查找来源时都显式指定 `--expert-format json_schema`。Azure Responses 返回必填的 explanation 和 content，前者是基于可见信息的任务说明，后者是唯一执行的动作或 Python 单元。两项通过原有校验后才进入轨迹。部署不接受严格结构化输出时作业报错，不自动降级或追加格式重试。学生、Static 和 Ours 的协议保持不变。
 
