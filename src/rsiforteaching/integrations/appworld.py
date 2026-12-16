@@ -1,6 +1,7 @@
 """Native AppWorld scheduling. AppWorld and its Pydantic 1 dependencies live in the worker."""
 import asyncio
 import json
+import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,6 +16,37 @@ from rsiforteaching.interaction.appworld_rollout import run_rollout
 from rsiforteaching.interaction.controller import choose
 from rsiforteaching.state import append, read, rows, write
 from rsiforteaching.teacher.harness import Teacher
+
+
+async def _reap_worker(proc, directory, *, grace):
+    """One bounded cleanup pass for this trial's direct child."""
+    async def wait(seconds):
+        if proc.returncode is None:
+            try:
+                async with asyncio.timeout(seconds):
+                    await proc.wait()
+            except TimeoutError:
+                # The child can exit while wait() is still waiting for pipe EOF.
+                pass
+
+    if grace:
+        await wait(10)
+    allowed = {0}
+    actions = []
+    for action, send, codes in (("terminate", proc.terminate, (-15, 143)), ("kill", proc.kill, (-9,))):
+        if proc.returncode is not None:
+            break
+        try:
+            send()
+        except ProcessLookupError:
+            pass
+        else:
+            actions.append(action)
+            allowed.update(codes)
+        await wait(5)
+    if proc.returncode not in allowed:
+        raise RuntimeError(f"AppWorld process_exit rc={proc.returncode} actions={actions}, see {directory / 'worker.log'}")
+    return ",".join(actions) or "none"
 
 
 @asynccontextmanager
@@ -42,21 +74,58 @@ async def session(config, directory):
                 raise ValueError(f"Unexpected worker reply during {op}")
             return reply
 
+        failure = stage = None
+        stdin_closed = exit_timeout = False
         try:
             yield request
+            stage = "close_ack"
             async with asyncio.timeout(30):
                 await request("close")
-                if await proc.wait():
-                    raise RuntimeError(f"Worker failed to close, see {directory / 'worker.log'}")
-        finally:
-            # EOF also closes the world on a controller error or cancellation.
+            stage = "process_exit"
             proc.stdin.close()
+            stdin_closed = True
             if proc.returncode is None:
                 try:
-                    await asyncio.wait_for(proc.wait(), 10)
+                    async with asyncio.timeout(60):
+                        await proc.wait()
                 except TimeoutError:
-                    proc.kill()
-                    await proc.wait()
+                    exit_timeout = True
+                    timeout_rc = proc.returncode
+            if not exit_timeout and proc.returncode != 0:
+                raise RuntimeError(f"AppWorld process_exit rc={proc.returncode}, see {directory / 'worker.log'}")
+        except BaseException as error:
+            failure = error
+            raise
+        finally:
+            if not stdin_closed:
+                try:
+                    proc.stdin.close()
+                except Exception as error:
+                    failure.add_note(f"Closing worker stdin failed: {error!r}")
+            if exit_timeout or (failure is not None and proc.returncode is None):
+                # Shield just the remaining bounded waits. Cancellation must
+                # propagate after this same cleanup task, never restart it.
+                cleanup = asyncio.create_task(_reap_worker(proc, directory, grace=not exit_timeout))
+                try:
+                    actions = await asyncio.shield(cleanup)
+                except asyncio.CancelledError as cancelled:
+                    try:
+                        await cleanup
+                    except (Exception, asyncio.CancelledError) as error:
+                        cancelled.add_note(f"Worker cleanup failed: {error!r}")
+                    raise
+                except Exception as error:
+                    if failure is None:
+                        error.add_note(f"AppWorld process_exit rc={proc.returncode}, see {directory / 'worker.log'}")
+                        raise
+                    failure.add_note(f"Worker cleanup failed: {error!r}")
+                else:
+                    if exit_timeout:
+                        logging.getLogger(__name__).warning(
+                            "appworld_worker_exit_timeout rollout_id=%s pid=%s timeout_rc=%s actions=%s final_rc=%s",
+                            directory.name, proc.pid, timeout_rc, actions, proc.returncode)
+            if failure is not None and stage:
+                failure.add_note(f"AppWorld {stage} rc={proc.returncode}, see {directory / 'worker.log'}")
 
 
 async def trial(root, output, config, phase, n, task, checkpoint, view):
