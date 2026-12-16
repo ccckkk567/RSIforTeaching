@@ -145,11 +145,21 @@ class Teacher:
             if (not self.explicit or self.config["teacher"].get("provider") != "azure_responses"
                     or self.runner not in ("alfworld", "appworld") or request.tools):
                 raise ValueError("Structured Expert requires an explicit Azure text-action task")
-            # Keep the solver's output-only instructions scoped to the action field.
-            system = self.reasoning_prompt("expert_json.md") + "\n" + self.reasoning_prompt("task_reasoning.md")
-            return await self.call("expert", [{"role": "system", "content": system},
-                                              {"role": "user", "content": serialize({"messages": messages})}],
-                                   text_format=EXPERT_FORMAT)
+            parts = [
+                self.reasoning_prompt("expert_json.md").strip(),
+                self.reasoning_prompt("task_reasoning.md").strip(),
+            ]
+            history = messages
+            if messages and messages[0]["role"] == "system":
+                parts.append("<solver_rules>\n" + messages[0]["content"] + "\n</solver_rules>")
+                history = messages[1:]
+            parts.append(
+                "Follow the solver's task rules and access restrictions throughout. "
+                'Apply its output-only rules solely to "content". '
+                'Return both "explanation" and "content".'
+            )
+            expert_messages = [{"role": "system", "content": "\n\n".join(parts)}, *history]
+            return await self.call("expert", expert_messages, text_format=EXPERT_FORMAT)
         if self.explicit:
             messages = deepcopy(messages)
             instructions = self.reasoning_prompt("task_reasoning.md") + "\n" + self.reasoning_prompt("expert.md")

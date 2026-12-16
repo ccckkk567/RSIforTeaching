@@ -68,6 +68,23 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
     async def test_structured_expert_uses_only_validated_action(self):
         client = AsyncMock()
         encoder = SimpleNamespace(encode_ordinary=list)
+
+        async def invoke(teacher, req, body):
+            original = req.model_dump()
+            output = [message("final_answer", body)]
+            client.responses.create.return_value = SimpleNamespace(
+                model_dump=lambda **kw: dict(status="completed", output=output))
+            selected = await choose("expert_sft", req, None, teacher)
+            self.assertEqual(req.model_dump(), original)
+            params = client.responses.create.await_args.kwargs
+            self.assertFalse(params["store"])
+            self.assertNotIn("extra_body", params)
+            fmt = params["text"]["format"]
+            self.assertEqual((fmt["type"], fmt["strict"]), ("json_schema", True))
+            self.assertEqual(fmt["schema"]["required"], ["explanation", "content"])
+            self.assertFalse(fmt["schema"]["additionalProperties"])
+            return selected, params["input"]
+
         with TemporaryDirectory() as tmp, patch.dict(sys.modules, {
                 "openai": SimpleNamespace(APIStatusError=RuntimeError),
                 "tiktoken": SimpleNamespace(get_encoding=lambda _: encoder)}), \
@@ -75,38 +92,43 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
             root = Path(tmp)
             self.addCleanup(current_attempt.reset, current_attempt.set(root))
             async with teacher_session():
-                for bench, action in (("alfworld", "look"), ("appworld", "x = 1\nprint(x)")):
+                for bench, task, action in (
+                    ("alfworld", "Find a mug", "look"),
+                    ("appworld", '{"instruction":  "Check the list"}', "x = 1\nif x:\n    print(x)"),
+                ):
                     cfg = load_config(f"configs/experiments/{bench}-formal.yaml", "expert_sft")
                     cfg["teacher"]["expert_format"] = "json_schema"
                     teacher = Teacher(root, cfg, {"version": None}, 1, bench)
-                    history = [dict(role="system", content="Only the action"), dict(role="user", content="task"),
-                               dict(role="assistant", content=action, reasoning_content="old explanation"),
-                               dict(role="user", content="observation")]
+                    history = [dict(role="system", content="Only the action"), dict(role="user", content=task)]
+                    first_req = build_request(history, cfg["student"], tools=[])
+                    first_body = json.dumps(dict(explanation="old explanation", content=action))
+                    first, first_input = await invoke(teacher, first_req, first_body)
+                    self.assertEqual(first.accepted, Response(reasoning="old explanation", content=action))
+                    self.assertEqual([m["role"] for m in first_input], ["system", "user"])
+                    system = first_input[0]["content"]
+                    self.assertEqual(system.count("Only the action"), 1)
+                    self.assertIn("<solver_rules>\nOnly the action\n</solver_rules>", system)
+                    self.assertEqual(first_input[1], dict(role="user", content=task))
+
+                    observation = dict(role="user", content="observation")
+                    history.extend([first.accepted.message(), observation])
                     req = build_request(history, cfg["student"], tools=[])
-                    original = req.model_dump()
                     valid = json.dumps(dict(explanation="Check", content=action))
-                    for body in [valid, action, json.dumps(dict(explanation=" ", content=action)),
+                    second, second_input = await invoke(teacher, req, valid)
+                    self.assertEqual(second.accepted, Response(reasoning="Check", content=action))
+                    self.assertEqual(second_input[:len(first_input)], first_input)
+                    self.assertEqual(second_input[len(first_input):],
+                                     [dict(role="assistant", content=action), observation])
+                    self.assertNotIn("old explanation", str(second_input))
+                    for body in [action, json.dumps(dict(explanation=" ", content=action)),
                                  json.dumps(dict(explanation="Check", content="<think>Check</think>look"))]:
-                        output = [message("final_answer", body)]
-                        client.responses.create.return_value = SimpleNamespace(
-                            model_dump=lambda **kw: dict(status="completed", output=output))
-                        selected = await choose("expert_sft", req, None, teacher)
-                        if body == valid:
-                            self.assertEqual(selected.accepted, Response(reasoning="Check", content=action))
-                        else:
-                            self.assertEqual(selected.issue_kind, "format")
-                            self.assertIsNone(selected.accepted)
-                    params = client.responses.create.await_args.kwargs
-                    fmt = params["text"]["format"]
-                    self.assertEqual((fmt["type"], fmt["strict"]), ("json_schema", True))
-                    self.assertEqual(fmt["schema"]["required"], ["explanation", "content"])
-                    self.assertFalse(fmt["schema"]["additionalProperties"])
-                    self.assertNotIn("Only the action", params["input"][0]["content"])
-                    self.assertEqual(json.loads(params["input"][1]["content"])["messages"], req.messages)
-                    self.assertNotIn("old explanation", str(params))
-                    self.assertEqual(req.model_dump(), original)
+                        selected, _ = await invoke(teacher, req, body)
+                        self.assertEqual(selected.issue_kind, "format")
+                        self.assertIsNone(selected.accepted)
             logged = list(rows(root / "teacher_calls.jsonl"))
-            self.assertEqual(len(logged), 8)
+            self.assertEqual(len(logged), 10)
+            self.assertEqual(client.responses.create.await_count, len(logged))
+            self.assertTrue(all(r["cache_mode"] == "implicit" for r in logged))
             self.assertEqual(sum(r["issue_kind"] == "format" for r in logged), 6)
 
     async def test_explicit_demonstrations(self):
