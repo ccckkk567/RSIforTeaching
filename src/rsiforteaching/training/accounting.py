@@ -10,6 +10,8 @@ def account_update(optimizer, step, directory):
     step.accounting = True
     original_step, original_zero = optimizer.step, optimizer.zero_grad
     updated = False
+    groups = getattr(optimizer, "param_groups", [])
+    lr = float(groups[0]["lr"]) if groups and "lr" in groups[0] else None
 
     def update(*args, **kwargs):
         nonlocal updated
@@ -23,7 +25,7 @@ def account_update(optimizer, step, directory):
         nll = step.nll.item() if step.nll is not None else None
         append(directory / "consumption.jsonl", dict(
             rollout=step.rollout, step=step.index, updated=updated, samples=step.samples,
-            tokens=step.tokens, nll=nll if nll is not None and math.isfinite(nll) else None))
+            tokens=step.tokens, lr=lr, nll=nll if nll is not None and math.isfinite(nll) else None))
         return result
 
     optimizer.step, optimizer.zero_grad = update, finish

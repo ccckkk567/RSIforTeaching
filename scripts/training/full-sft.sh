@@ -18,4 +18,4 @@ exec "$interpreter" train.py "${MODEL_ARGS[@]}" \
   --no-gradient-accumulation-fusion \
   --attention-backend flash \
   --recompute-granularity full --recompute-method uniform --recompute-num-layers 1 \
-  --disable-compute-advantages-and-returns --debug-train-only --rollout-shuffle "$@"
+  --disable-compute-advantages-and-returns --debug-train-only "$@"

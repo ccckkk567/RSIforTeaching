@@ -181,6 +181,17 @@ def install(args, rollout_id, step_id, model, optimizer, opt_param_scheduler):
         raise TypeError("Expected a Megatron GPTModel inside the training wrappers")
     _start_step(gpt, rollout_id, step_id)
     if getattr(args, "save", None) and (Path(args.save).parent / "epoch_plan.json").exists():
+        if rollout_id == getattr(args, "start_rollout_id", None):
+            from rsiforteaching.state import read
+            plan = read(Path(args.save).parent / "epoch_plan.json")
+            if plan.get("stream") == "B1":
+                if (args.rollout_shuffle or rollout_id != plan["start"] or args.num_rollout != plan["end"]
+                        or opt_param_scheduler.num_steps != plan["updated"] * args.global_batch_size
+                        or opt_param_scheduler.lr_decay_style != "constant"
+                        or opt_param_scheduler.lr_warmup_steps != 3 * args.global_batch_size
+                        or (rollout_id and (args.no_load_optim or args.finetune
+                                           or not args.use_checkpoint_opt_param_scheduler))):
+                    raise RuntimeError("B1 training state or scheduler does not match the saved segment")
         account_update(optimizer, _step.get(), Path(args.save).parent)
     if hasattr(gpt, "_rsi_masked_sft_hook"):
         return

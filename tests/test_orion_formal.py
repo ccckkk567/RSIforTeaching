@@ -1,5 +1,6 @@
 """Offline checks of shared inputs and epoch publication. No model or service."""
 import random
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from rsiforteaching.data.manifests import task_order
 from rsiforteaching.data.records import Response, Selection
 from rsiforteaching.data.trajectory import Trajectory
 from rsiforteaching.evaluation.collect import collect
-from rsiforteaching.integrations.slime import epoch_results, train_student
+from rsiforteaching.integrations.slime import epoch_results, train_student, training_command
 from rsiforteaching.state import append, read, rows, update, write
 from rsiforteaching.student.harness import build_request
 from rsiforteaching.training.accounting import account_update
@@ -254,7 +255,63 @@ class Formal(IsolatedAsyncioTestCase):
             append(self.root / "consumption.jsonl", dict(rollout=i, step=0, samples=32, tokens=100,
                                                          updated=i != 60, nll=50))
         result = epoch_results(self.root, 1000, 32, 61)
+        one = epoch_results(self.root, 1000, 32, 30, epochs=1)
+        self.assertEqual((one["epochs"]["E1"]["rollout_id"], one["dropped_samples"]), (30, 8))
+        with self.assertRaises(ValueError):
+            epoch_results(self.root, 1000, 32, 61, epochs=1)
         self.assertEqual(result["epochs"]["E1"]["rollout_id"], 30)
         self.assertEqual(result["epochs"]["E2"]["hf_path"], str(self.root / "hf_61"))
         self.assertEqual((result["consumed_samples"], result["actual_updates"]), (1984, 61))
         self.assertEqual((result["consumed_supervised_tokens"], result["dropped_samples"]), (6200, 16))
+
+    def test_ordered_continuation(self):
+        cfg = self.config
+        cfg["training"].update(nodes=1, gpus_per_node=1, python="train", batch=16, epochs=1,
+                               lr=5e-6, lr_decay_style="constant")
+        dataset = dict(student=str(self.root), path="train.jsonl", samples=992)
+        fresh = training_command(cfg, dataset, self.root, 32)
+        self.assertIn("--rollout-shuffle", fresh)
+        self.assertEqual(fresh[fresh.index("--num-epoch")+1], "1")
+        first = training_command(cfg, dataset, self.root, 32, 0, 32)
+        second = training_command(cfg, dataset, self.root, 62, 32, 62)
+        for cmd in (first, second):
+            for key in ("--rollout-shuffle", "--num-epoch", "--lr-warmup-fraction"):
+                self.assertNotIn(key, cmd)
+            self.assertEqual(cmd[cmd.index("--lr-decay-iters")+1], "62")
+            self.assertEqual(cmd[cmd.index("--lr-warmup-iters")+1], "3")
+        self.assertEqual(first[first.index("--load")+1], str(self.root))
+        self.assertIn("--use-checkpoint-opt_param-scheduler", second)
+        for key, value in (("--load", str(self.root / "megatron")), ("--start-rollout-id", "32"),
+                           ("--num-rollout", "62"), ("--save-interval", "62")):
+            self.assertEqual(second[second.index(key)+1], value)
+
+    def test_retention_requires_verified_point(self):
+        scripts = Path(__file__).resolve().parents[1] / "scripts/orion"
+        with patch.object(sys, "path", [str(scripts), *sys.path]):
+            import sft_study as study
+        plan = dict(rounds=[dict(pool_steps=32, end=16 * k) for k in range(1, 10)])
+        a = self.root / "A2/R03/train/checkpoints/round_003"
+        for path in ("hf_1/config.json", "hf_3/config.json", "megatron/iter_0000003/data", "consumption.jsonl"):
+            write(a / path, {})
+        write(a / "checkpoint.json", dict(iteration=3, inference_model_path=str(a / "hf_3")))
+        tasks = list(range(57))
+        with self.assertRaises(FileNotFoundError):
+            study.clean(self.root, "A2", 3, tasks, plan)
+        self.assertTrue((a / "hf_1").exists())
+        self.assertTrue((a / "megatron").exists())
+        with patch.object(study, "verified"):
+            study.clean(self.root, "A2", 3, tasks, plan)
+            self.assertEqual({p.name for p in a.iterdir()}, {"consumption.jsonl", "checkpoint.json"})
+            b = self.root / "B1/train/checkpoints/stream"
+            save = b / "megatron"
+            for k in (3, 6, 9):
+                write(b / f"hf_{k-1}/config.json", {})
+                write(b / f"checkpoint_R{k:02}.json", dict(inference_model_path=str(b / f"hf_{k-1}"), iteration=k-1))
+                write(save / f"iter_{k-1:07}/state", {})
+                write(save / f"rollout/global_dataset_state_dict_{k-1}.pt", {})
+                (save / "latest_checkpointed_iteration.txt").write_text(str(k-1))
+                study.clean(self.root, "B1", k, tasks, plan)
+                self.assertEqual((save / f"iter_{k-1:07}").exists(), k != 9)
+                self.assertFalse((b / f"hf_{k-4}").exists())
+            self.assertFalse(save.exists())
+            self.assertFalse((b / "hf_8").exists())
