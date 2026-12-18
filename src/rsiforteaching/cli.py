@@ -136,6 +136,8 @@ async def dispatch(args):
         config["teacher"]["expert_format"] = args.expert_format
     if args.command == "collect-expert":
         return await collect_expert(config, args.round, job_runner(config))
+    if getattr(args, "skip_r0", False):
+        config["evaluation"]["skip_r0"] = True
     if args.shared_r0:
         if config["method"] == "base" or not config["evaluation"].get("independent_dev"):
             raise ValueError("--shared-r0 requires a dual-evaluation training Run")
@@ -217,6 +219,7 @@ def main():
             mode = sub.add_mutually_exclusive_group()
             mode.add_argument("--resume", action="store_true")
             if name == "run":
+                sub.add_argument("--skip-r0", action="store_true", help="Start AppWorld v2 Expert SFT without local R0 scores")
                 mode.add_argument("--resume-if-exists", action="store_true",
                                   help="Start a missing Run or recover its saved stage and training checkpoint")
                 sub.add_argument("--through-round", type=int, help="Pause before the following round of this Run")

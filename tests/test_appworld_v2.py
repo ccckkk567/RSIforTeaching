@@ -34,6 +34,22 @@ def reply(**fields):
 
 
 class V2(unittest.IsolatedAsyncioTestCase):
+    def test_expert_skip_r0(self):
+        from rsiforteaching.workflows.experiment import open_run
+        c = deepcopy(self.cfg)
+        c["evaluation"]["skip_r0"] = True
+        with self.assertRaisesRegex(ValueError, "skip-r0"):
+            open_run(c, False)
+        c["method"] = "expert_sft"
+        c["training"].update(expert_root=str(expert_root(c)), slime_path="slime", python="python")
+        c["inference"] = {"python": "python"}
+        with patch("rsiforteaching.workflows.experiment.bind_v2_inputs"):
+            root = open_run(c, False)
+            self.assertEqual(open_run(c, True), root)
+        state = read(root / "state.json")
+        self.assertEqual((state["round"], state["stage"], state["previous_dev"]), (1, "teaching", None))
+        self.assertFalse((root / "evaluations").exists())
+
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

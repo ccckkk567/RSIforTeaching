@@ -46,7 +46,9 @@ def initialize(root, config):
                     raise ValueError(f"Invalid initial {slot} skill at {source}")
         shutil.copytree(source, snapshot(root, 0), dirs_exist_ok=True)
     (root / "config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
-    write(root / "state.json", {"method": config["method"], "student": model, "round": 0, "stage": "baseline",
+    skip = config.get("evaluation", {}).get("skip_r0", False)
+    write(root / "state.json", {"method": config["method"], "student": model,
+          "round": 1 if skip else 0, "stage": "teaching" if skip else "baseline",
           "version": 0, "reflections": 0, "consumed_reflections": 0, "consumed_memory": 0, "previous_dev": None})
 
 
@@ -65,9 +67,13 @@ def scientific_config(config):
 
 
 def open_run(config, resume):
+    skip = config.get("evaluation", {}).get("skip_r0", False)
+    if skip and (not is_v2(config) or config["method"] != "expert_sft" or config["evaluation"].get("shared_r0_run")):
+        raise ValueError("--skip-r0 requires AppWorld v2 expert_sft without --shared-r0")
     bind_v2_inputs(config)
     if is_v2(config) and config["method"] != "base":
-        required(config["evaluation"], "shared_r0_run")
+        if not skip:
+            required(config["evaluation"], "shared_r0_run")
         if config["method"] == "expert_sft":
             required(config["training"], "expert_root")
     if config.get("training", {}).get("expert_root") and config["method"] != "expert_sft":
