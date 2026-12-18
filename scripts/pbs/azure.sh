@@ -10,7 +10,7 @@ if [[ -z ${PBS_JOBID:-} ]]; then
     queue=${1:-}
     case "$queue" in
         copyq) resources=ncpus=1,mem=4GB ;;
-        analysis) resources=ncpus=20,mem=16GB ;;
+        analysis) resources=ncpus=20,ngpus=1,mem=90GB ;;
         gpuhopper) resources=ncpus=12,ngpus=1,mem=48GB ;;
         *) echo "Usage: bash azure.sh copyq|analysis|gpuhopper" >&2; exit 2 ;;
     esac
