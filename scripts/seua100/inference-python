@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 base=${RSI_SEU_BASE:?Use run-alfworld.sh}
+if [[ -n ${RSI_GPU_LEASE:-} ]]; then
+    /usr/bin/python3 -I "$(dirname "$0")/gpu_guard.py" inference
+fi
 venv="$base/env/inference"
 export CUDA_HOME="$venv/lib/python3.12/site-packages/nvidia/cu13"
 export PATH="$venv/bin:$CUDA_HOME/bin:$PATH"

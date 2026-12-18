@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 base=${RSI_SEU_BASE:?Use run-alfworld.sh}
+if [[ -n ${RSI_GPU_LEASE:-} ]]; then
+    /usr/bin/python3 -I "$(dirname "$0")/gpu_guard.py" training
+fi
 venv="$base/env/training"
 site="$venv/lib/python3.12/site-packages"
 export CUDA_HOME="$base/env/cuda130-build/lib/python3.12/site-packages/nvidia/cu13"
