@@ -50,7 +50,8 @@ async def run_rollout(history, config, checkpoint, phase, choose, worker, record
                 if size + request.generation["max_tokens"] > student["context_length"]:
                     stop = "context_limit"
                     break
-                selection = await choose(request)
+                budget_args = (i, limits["max_steps"]) if teaching and config.get("protocol") == "appworld_v2" else ()
+                selection = await choose(request, *budget_args)
                 answer = selection.accepted
                 if not selection.issue:
                     try:
@@ -89,5 +90,7 @@ async def run_rollout(history, config, checkpoint, phase, choose, worker, record
             pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
         raise
-    score = await worker("evaluate")
-    return dict(stop=stop, detail=detail, completed=completed, success=score["success"])
+    v2 = config.get("protocol") == "appworld_v2"
+    score = await worker("evaluate", **({"counts": True} if v2 else {}))
+    return dict(stop=stop, detail=detail, completed=completed, success=score["success"],
+                **({"assertion_counts": score["assertion_counts"]} if v2 else {}))

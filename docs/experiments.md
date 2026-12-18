@@ -1,6 +1,6 @@
 # 实验配置与 HPC 核对
 
-正式三轮实验请使用 [Orion v1.2 操作说明](orion-v1.2.md)。下文保留 Pilot 与通用实验管理入口。
+[AppWorld v2 九轮实验](appworld-v2.md) 使用独立输出根和分层排班。教学、评测和反思并发均按 Attempt 记录。旧版正式三轮实验请使用 [Orion v1.2 操作说明](orion-v1.2.md)。下文保留 Pilot 与通用实验管理入口。
 
 ## 现行实验管理
 

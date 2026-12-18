@@ -1,3 +1,4 @@
+import json
 import random
 from pathlib import Path
 
@@ -31,7 +32,44 @@ def manifest_tasks(bench, phase):
     return tasks
 
 
+def bind_v2_inputs(config, *, expert=False):
+    """Pin the actual ordered IDs and fixed instructions, without reading task solutions."""
+    if config.get("protocol") != "appworld_v2":
+        return
+    benchmark = config["benchmark"]
+    splits = ("train",) if expert else ("train", "dev", "official_dev", "test")
+    ids = {s: list(manifest_tasks(benchmark, "teaching" if s == "train" else s)) for s in splits}
+    if "dev" in ids:
+        groups = [{t.partition("_")[0] for t in ids[s]} for s in ("train", "dev")]
+        if len(groups[0]) != 24 or len(groups[1]) != 6 or groups[0] & groups[1]:
+            raise ValueError("Invalid teaching/feedback scenario partition")
+    schedule = Path(benchmark["splits"]["train"]).with_name("schedule.json")
+    task_order(ids["train"], config, "teaching", 1)
+    prompts = Path(config["teacher"]["v2_root"]) / "prompts"
+    solver = Path(config["assets"]) / "student/prompts"
+    fixed = {p.stem: p.read_text(encoding="utf8") for p in sorted(prompts.glob("*.md"))}
+    config["v2_inputs"] = dict(splits=ids, rounds=json.loads(schedule.read_text(encoding="utf8"))["rounds"],
+                               prompts=fixed, solver=[(solver / p).read_text(encoding="utf8")
+                                                      for p in ("system.md", benchmark["prompt"])])
+
+
 def task_order(tasks, config, phase, n):
+    if phase == "teaching" and config.get("protocol") == "appworld_v2":
+        path = Path(config["benchmark"]["splits"]["train"]).with_name("schedule.json")
+        schedule = json.loads(path.read_text(encoding="utf8"))
+        if "v2_inputs" in config and schedule["rounds"] != config["v2_inputs"]["rounds"]:
+            raise ValueError(f"Schedule changed after initialization: {path}")
+        groups = schedule["groups"]
+        if (schedule["seed"] != 42 or len(groups) != 3 or not 1 <= n <= 9
+                or any(len(g) != 24 or len({t.rsplit("_", 1)[0] for t in g}) != 24 for g in groups)
+                or sorted(sum(groups, [])) != sorted(tasks) or len(schedule["rounds"]) != 9):
+            raise ValueError(f"Invalid teaching schedule: {path}")
+        for i, saved in enumerate(schedule["rounds"]):
+            expected = groups[i % 3].copy()
+            random.Random(42 + i).shuffle(expected)
+            if saved != expected:
+                raise ValueError(f"Changed schedule R{i+1}: {path}")
+        return schedule["rounds"][n - 1]
     order = list(tasks)
     if phase == "teaching" and (seed := config["teaching"].get("round_shuffle_seed")) is not None:
         random.Random(seed + n - 1).shuffle(order)

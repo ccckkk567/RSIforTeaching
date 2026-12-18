@@ -9,6 +9,7 @@ from pathlib import Path
 
 import yaml
 
+from rsiforteaching.evaluation import v2_results
 from rsiforteaching.config import check_ancestors, run_dir
 from rsiforteaching.evaluation.metrics import COST_KEYS, USAGE_FIELDS, saved_score, summarize, teacher_costs
 from rsiforteaching.state import read, write
@@ -115,7 +116,10 @@ def workflow_rows(root, config):
                            teacher_end_version=entry["teacher_end_version"], hf_path=entry["hf_path"],
                            iteration=training.get("iteration"), training_seconds=training.get("seconds")))
     costs = cost_rows(summary["teacher_costs"], root, [run_id])
-    return dict(runs=[run_row(root, config, summary)], rounds=rounds, evaluations=evaluations, costs=costs)
+    run = run_row(root, config, summary)
+    if config.get("protocol") == "appworld_v2":
+        v2_results.decorate(summary, run, rounds, evaluations)
+    return dict(runs=[run], rounds=rounds, evaluations=evaluations, costs=costs)
 
 
 def cost_rows(records, source, consumers):
@@ -153,7 +157,12 @@ def standalone_row(base, owner, parent, child):
                 or run_dir(dict(config, method=method)) != owner):
             raise ValueError("Invalid standalone source")
         identity = owner
-    return evaluation_row(identity.relative_to(base).as_posix(), path, split, method, n, eval_id, meta["checkpoint"])
+    row = evaluation_row(identity.relative_to(base).as_posix(), path, split, method, n, eval_id, meta["checkpoint"])
+    if config.get("protocol") == "appworld_v2":
+        stats = read(path)
+        row.update({key: v2_results.encoded(stats.get(key)) for key in v2_results.POINT})
+        row["passed"] = stats["statuses"].get("passed", 0)
+    return row
 
 
 def allocation_times(runs):
@@ -215,7 +224,21 @@ def collect(root, out=None):
         tables["costs"].extend(cost_rows(teacher_costs(directory, {}).values(), directory, users))
     allocation_times(tables["runs"])
     output.mkdir(parents=True, exist_ok=True)
-    if any(row["shared_r0_run"] or row["experiment"] == "main" for row in tables["runs"]):
+    v2 = (any(row.get("origin_metrics_path") for row in tables["evaluations"])
+          or any(row.get("protocol") == "appworld_v2" for row in tables["runs"])
+          or any((p / "config.yaml").is_file() and
+                 yaml.safe_load((p / "config.yaml").read_text(encoding="utf8")).get("protocol") == "appworld_v2"
+                 for p in consumers))
+    columns = COLUMNS.copy()
+    if v2:
+        columns["runs"] += v2_results.RUN
+        columns["rounds"] += v2_results.ROUND
+        columns["evaluations"] += v2_results.POINT
+        for records in tables.values():
+            records.sort(key=lambda r: (r.get("run_id") or "", r.get("source_round") or r.get("round") or 0,
+                                        r.get("split") or "", r.get("stage") or "", r.get("eval_id") or ""))
+        write(output / "summary.json", v2_results.aggregate(tables, consumers))
+    elif any(row["shared_r0_run"] or row["experiment"] == "main" for row in tables["runs"]):
         finals = {row["run_id"]: row for row in tables["runs"] if row["stage"] == "done" and row["experiment"] == "main"}
         reports = [row for row in tables["evaluations"] if row["kind"] == "workflow"]
         main = [row for row in reports if row["split"] == "test" and row["run_id"] in finals
@@ -237,7 +260,9 @@ def collect(root, out=None):
               logical_teaching=sum(r["teaching_total"] for r in tables["rounds"]),
               collected_teaching=sum(collected.values()),
               sft_rounds=sum(bool(r["E2_path"]) for r in tables["rounds"])))
-    for name, fields in COLUMNS.items():
+    if v2 or any("retries" in row for row in tables["costs"]):
+        columns["costs"] += ("retries",)
+    for name, fields in columns.items():
         with (output / f"{name}.csv").open("w", encoding="utf8", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()

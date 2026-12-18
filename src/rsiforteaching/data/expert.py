@@ -1,11 +1,11 @@
 """Shared expert collections have no StudentService or training state."""
-from copy import deepcopy
+from rsiforteaching.config import comparable_config, is_v2
 from pathlib import Path
 
 import yaml
 
 from rsiforteaching.attempts import attempt
-from rsiforteaching.data.manifests import manifest_tasks, task_order
+from rsiforteaching.data.manifests import bind_v2_inputs, manifest_tasks, task_order
 from rsiforteaching.data.trajectory import steps
 from rsiforteaching.integrations.teacher_provider import teacher_session
 from rsiforteaching.state import read, rows, update, write
@@ -27,7 +27,7 @@ def ordered_tasks(config, n):
 
 def collection_protocol(config):
     # Independent demonstrations have no cross-task learning. Keep task time limits fixed.
-    protocol = deepcopy(config)
+    protocol = comparable_config(config)
     protocol["teaching"].pop("concurrency", None)
     protocol["learning"].pop("reflection_concurrency", None)
     return protocol
@@ -38,6 +38,7 @@ async def collect_expert(config, n, runner):
     if (config["method"] != "expert_sft" or config["student"]["variant"] != "qwen3.5-4B"
             or not 1 <= n <= config["rounds"] or not config["student"].get("model_path")):
         raise ValueError("Expert collection requires a valid round and the 4B reference tokenizer")
+    bind_v2_inputs(config, expert=True)
     root = expert_root(config) / f"round_{n:03}"
     root.mkdir(parents=True, exist_ok=True)
     order = ordered_tasks(config, n)
@@ -61,6 +62,8 @@ async def collect_expert(config, n, runner):
                        data_source="train_teaching", tokenizer_source=config["student"]["model_path"],
                        tasks=order, results=[r["id"] for r in reports], successes=successes,
                        total=len(order), passed=len(successes), expert_responses=actions)
+        if is_v2(config):
+            summary.update(protocol=config["protocol"], expert_format=config["teacher"]["expert_format"])
         update(root, stage="done")
         write(root / "collection.json", summary)
     return dict(directory=str(root), total=len(order), passed=len(successes))
@@ -68,11 +71,26 @@ async def collect_expert(config, n, runner):
 
 def expert_data(config, n):
     root = Path(config["training"]["expert_root"]) / f"round_{n:03}"
+    if is_v2(config):
+        if root.parent.resolve() != expert_root(config).resolve() or root.resolve().parent != root.parent.resolve():
+            raise ValueError(f"Wrong v2 expert origin: {root}")
+        root = root.resolve()
     info = read(root / "collection.json")
+    if info.get("protocol") != config.get("protocol"):
+        raise ValueError(f"Wrong Expert protocol: {root}")
+    if is_v2(config) and info.get("expert_format") != "json_schema":
+        raise ValueError(f"Wrong v2 expert origin or format: {root}")
     order = ordered_tasks(config, n)
     if (info["benchmark"], info["seed"], info["round"], info["tasks"]) != (
             config["benchmark"]["name"], config["seed"], n, order):
         raise ValueError(f"Incompatible expert collection: {root}")
+    if is_v2(config):
+        for task, uid in zip(order, info["results"], strict=True):
+            r = read(root / "rollouts" / uid / "result.json")
+            if (r["task"] != task or r["round"] != n or r["id"] != uid or r["phase"] != "teaching"
+                    or r["status"] not in ("passed", "failed") or r["task_success"] is not (uid in info["successes"])
+                    or r["task_success"] is not (r["status"] == "passed")):
+                raise ValueError(f"Inconsistent Expert result {root} {task}")
     indexed = {r["id"]: r for r in rows(root / "demonstrations/index.jsonl")}
     if set(indexed) != set(info["successes"]) or len(set(info["results"])) != len(order):
         raise ValueError(f"Invalid expert index: {root}")
@@ -80,7 +98,10 @@ def expert_data(config, n):
     for task, uid in zip(order, info["results"], strict=True):
         if uid in indexed:
             entry = indexed[uid]
-            if entry["task"] != task or entry["round"] != n or Path(entry["directory"]) != root / "rollouts" / uid:
+            location = Path(entry["directory"])
+            if is_v2(config):
+                location = location.resolve()
+            if entry["task"] != task or entry["round"] != n or location != root / "rollouts" / uid:
                 raise ValueError(f"Invalid expert demonstration: {uid}")
             selected.append(entry)
     if [r["id"] for r in selected] != info["successes"]:

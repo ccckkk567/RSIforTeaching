@@ -1,3 +1,4 @@
+from copy import deepcopy
 import os
 import re
 from pathlib import Path
@@ -43,6 +44,24 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
             config[key] = value
     if config.get("condition") is None:
         config.pop("condition", None)
+    if is_v2(config):
+        if (config["benchmark"]["version"] != "0.1.3.post1" or not config["evaluation"]["independent_dev"]
+                or config["student"].get("preserve_history_cot") or not config["student"].get("enable_thinking")
+                or config["rounds"] != 9 or config["teaching"]["round_shuffle_seed"] != 42
+                or config["learning"]["batch"] != 24 or not config["evaluation"]["run_test"]
+                or config["evaluation"]["official_dev_rounds"] != [0, 3, 6, 9]):
+            raise ValueError("Incompatible AppWorld v2 schedule or student history")
+        if config["benchmark"]["runner"] != "appworld" or config["benchmark"]["name"] != "appworld":
+            raise ValueError("appworld_v2 requires AppWorld")
+        if (config["teacher"]["expert_format"] != "json_schema" or config["teacher"]["task_reasoning"] != "explicit"
+                or config["teacher"]["provider"] != "azure_responses"):
+            raise ValueError("Expected explicit v2 Azure teacher")
+        if any(config[section][key] < 1 for section, key in (("learning", "reflection_concurrency"),
+               ("teaching", "concurrency"), ("evaluation", "concurrency"))):
+            raise ValueError("Positive concurrency required")
+        if any(config["training"].get(k) != v for k, v in dict(batch=16, mode="b1", epochs=1, pool="round",
+                lr_decay_style="constant", lr_warmup_iters=3, lr_warmup_fraction=None, save_interval="round").items()):
+            raise ValueError("appworld_v2 requires B1 with batch 16")
     model = config["student"]
     if student is not None:
         if not selected_model or selected_model["variant"] != student:
@@ -57,10 +76,12 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
         weight = str(directory)
     elif "student" in config.get("source", {}):
         weight = None  # Resolve the pinned round only when opening a Run.
-    elif paths is not None or (default_student is not None and variant != default_student):
+    elif paths is not None or (not is_v2(config) and default_student is not None and variant != default_student):
         weight = (paths or {}).get(variant)
         if not weight:
             raise ValueError(f"Missing model_paths.{variant}")
+    elif is_v2(config) and variant != default_student:
+        weight = None  # Pure path queries need no model. Execution still requires model_paths.
     else:
         weight = model.get("model_path")
     model["model_path"] = str((path.parent / os.path.expandvars(weight)).resolve()) if weight else None
@@ -70,6 +91,9 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
         raise ValueError("teacher.prompt_cache must be legacy, ordered or explicit")
     for key in ("assets", "output_root", "project"):
         config[key] = str((path.parent / os.path.expandvars(config[key])).resolve())
+    if is_v2(config):
+        teacher = config["teacher"]
+        teacher["v2_root"] = str((Path(config["project"]) / teacher["v2_root"]).resolve())
     if skills := config.get("teacher", {}).get("seed_skills_dir"):
         config["teacher"]["seed_skills_dir"] = str((path.parent / os.path.expandvars(skills)).resolve())
     for section in ("inference", "training"):
@@ -82,6 +106,19 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
         if value:
             config["benchmark"]["splits"][split] = str((path.parent / os.path.expandvars(value)).resolve())
     return config
+
+
+def is_v2(config):
+    return config.get("protocol") == "appworld_v2"
+
+
+def comparable_config(config):
+    view = deepcopy(config)
+    if is_v2(view):
+        for section, key in (("teaching", "concurrency"), ("evaluation", "concurrency"),
+                             ("learning", "reflection_concurrency")):
+            view.get(section, {}).pop(key, None)
+    return view
 
 
 def required(mapping, key):

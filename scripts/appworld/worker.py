@@ -54,7 +54,15 @@ def main():
                 send(op, observation=output, completed=completed, original_chars=size, execution_error=error)
             elif op == "evaluate":
                 tracker = world.evaluate()
-                send(op, success=bool(tracker.success))
+                extra = {}
+                if request.get("counts"):
+                    counts = dict(passed=tracker.pass_count, total=tracker.num_tests)
+                    for label in ("no_op_fail", "no_op_pass"):
+                        passed = sum(x.get("label") == label for x in tracker.passes)
+                        failed = sum(x.get("label") == label for x in tracker.failures)
+                        counts[label] = dict(passed=passed, total=passed + failed)
+                    extra["assertion_counts"] = counts
+                send(op, success=bool(tracker.success), **extra)
             elif op == "close":
                 world.close()
                 world = None

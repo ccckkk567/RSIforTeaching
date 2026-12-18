@@ -1,5 +1,7 @@
 # RSIforTeaching
 
+[AppWorld v2 实验协议](docs/appworld-v2.md) 使用两种尺寸、八个 Run 和一套共享 Expert。入口为 `configs/experiments/appworld-v2.yaml`，默认输出在 `outputs/rsiforteaching`。九轮连续训练的组织、复用、恢复和汇总见专页。
+
 [现行实验管理](docs/experiments.md#现行实验管理) 统一使用 `<output_root>/<name>/<benchmark>/<variant>/<method>/[<condition>/]seed-<seed>/`。新实验用 `path` 查询位置。旧 Run 留作历史资料，旧集群脚本重新启用前需复核路径和参数。
 
 [AppWorld 单卡接入与运行](docs/appworld.md) 使用 Qwen3.5-4B 和 Azure GPT，首轮教学 12 题，反馈 6 题。反馈题来自官方 train 的独立场景，首轮关闭正式测试。

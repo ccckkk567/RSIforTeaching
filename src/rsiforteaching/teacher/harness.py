@@ -122,6 +122,10 @@ class Teacher:
             if purpose == "expert" and self.explicit and not reply.issue:
                 try:
                     if options.get("text_format") is not None:
+                        if self.config.get("protocol") == "appworld_v2":
+                            from rsiforteaching.teacher.appworld_v2 import check_action, decode
+                            raw = decode(reply, "expert_action")
+                            check_action(raw["explanation"], raw["content"])
                         reply.response = expert_response(reply.response)
                     validate_demonstration(reply.response, tools, self.runner)
                 except ValueError as error:
@@ -141,6 +145,14 @@ class Teacher:
 
     async def expert(self, request):
         messages = request.messages
+        if self.config.get("protocol") == "appworld_v2":
+            from rsiforteaching.teacher.appworld_v2 import prompt
+            from rsiforteaching.teacher.v2_formats import FORMATS
+            messages = deepcopy(messages)
+            rules = messages[0]["content"]
+            messages[0]["content"] = (prompt(self.config, "expert_json", "task_reasoning")
+                                       + "\n<solver_rules>\n" + rules + "\n</solver_rules>")
+            return await self.call("expert", messages, text_format=FORMATS["expert_action"])
         if self.config["teacher"].get("expert_format") == "json_schema":
             if (not self.explicit or self.config["teacher"].get("provider") != "azure_responses"
                     or self.runner not in ("alfworld", "appworld") or request.tools):

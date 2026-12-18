@@ -52,6 +52,9 @@ def export_sft_dataset(root, config, n, length=token_length):
         selected = [r for r in indexed.values() if r["round"] == n or pool == "cumulative" and r["round"] < n]
     else:
         raise ValueError(f"Unknown demonstration pool {pool}")
+    v2 = config.get("protocol") == "appworld_v2"
+    if v2:
+        selected.sort(key=lambda r: r["task"])
     path = directory / "train.jsonl"
     info = {"path": str(path), "round": n, "pool": pool, "samples": 0, "sources": [], "student": checkpoint,
             "context_length": train["sequence_length"], "preserve_history_cot": config["student"]["preserve_history_cot"],
@@ -72,7 +75,12 @@ def export_sft_dataset(root, config, n, length=token_length):
                 if collection and report != entry:
                     raise ValueError(f"Changed expert result: {entry['id']}")
                 indices = []
+                if v2:
+                    executed = {e["step_index"] for e in rows(Path(report["directory"]) / "trajectory.jsonl")
+                                if e["event"] == "observation"}
                 for sample in examples(report):
+                    if v2 and sample["metadata"]["step_index"] not in executed:
+                        continue
                     if collection:
                         sample["metadata"].update(student_checkpoint=checkpoint, collection_path=entry["directory"],
                                                   tokenizer_source=collection["tokenizer_source"])
@@ -81,9 +89,15 @@ def export_sft_dataset(root, config, n, length=token_length):
                     if size > train["sequence_length"]:
                         raise ValueError(f"{report['id']} step {index}: {size} tokens exceeds {train['sequence_length']}")
                     prefix = length(sample["messages"][:-1], sample["tools"], checkpoint, True, info["enable_thinking"])
+                    if v2:
+                        if prefix >= size:
+                            raise ValueError(f"Missing supervision for {report['id']} step {index}")
+                        sample["metadata"].update(task_id=report["task"], source_round=n, target_tokens=size-prefix)
                     info["supervised_target_tokens"] += size - prefix
                     stream.write(json.dumps(sample, ensure_ascii=False) + "\n")
                     indices.append(index)
+                if v2 and (set(indices) != executed or len(indices) != len(executed)):
+                    raise ValueError(f"Inconsistent execution trace {report['id']}")
                 info["samples"] += len(indices)
                 info["sources"].append({"rollout": report["id"], "teacher_version": report["teacher_version"], "steps": indices})
         os.replace(temp, path)

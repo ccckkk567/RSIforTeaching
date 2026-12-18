@@ -175,6 +175,8 @@ def teacher_costs(root, usages, bucket=None):
             stats = costs.setdefault(key, dict(zip(COST_KEYS, key), calls=0, failures=0))
             _count(costs, key, call)
             stats["failures"] += int(bool(call.get("issue") or call.get("issue_kind")))
+            if call.get("retry") or call.get("retry_of"):
+                stats["retries"] = stats.get("retries", 0) + 1
     return costs
 
 
@@ -190,12 +192,14 @@ def summarize(root, config=None):
     identity = {}
     if config is None and (root / "config.yaml").is_file():
         config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf8"))
+    v2 = config and config.get("protocol") == "appworld_v2" and "standalone" not in config
     if config and "standalone" not in config:
         identity = dict(run_id=root.relative_to(config["output_root"]).as_posix(), experiment=config["name"],
                         benchmark=config["benchmark"]["name"], student=config["student"]["variant"],
                         condition=config.get("condition"), seed=config["seed"], source=config.get("source", {}),
                         resolved_source=config.get("resolved_source", {}))
-        for n in range(state["round"] + 1):
+        last = config["rounds"] if v2 and config["method"] != "base" else state["round"]
+        for n in range(last + 1):
             bucket(n)
 
     def count_log(directory, entry, phase):
@@ -245,6 +249,15 @@ def summarize(root, config=None):
         report = read(path) if path.exists() else None
         if report is not None:
             split = report["split"]
+            if v2:
+                from rsiforteaching.evaluation.v2 import expected_splits
+                n = report["round"]
+                if split not in expected_splits(config, n):
+                    continue
+                checkpoint = student_at(root, config, n, required=False)["checkpoint"]
+                saved_score(path, split, n, checkpoint)
+                if not checkpoint or report["total"] != config["benchmark"]["data"]["counts"][split]:
+                    raise ValueError(f"Invalid v2 point {path}")
             brief = {k: v for k, v in report.items() if k != "tasks"}
             evaluations.append(brief)
             statuses = report["statuses"]
@@ -282,7 +295,10 @@ def summarize(root, config=None):
         evolutions.append(status)
         evolution = entry["teacher_evolution"]
         evolution["evolutions"] += 1
-        if record.get("retry_of"):
+        if record.get("mode") == "unified":
+            key = "unified"
+            evolution["changed_slots"] = record["changed_slots"]
+        elif record.get("retry_of"):
             key = "retries"
         else:
             key = {"batch": "fast", "tail": "fast", "student_learning": "slow"}.get(
@@ -306,7 +322,7 @@ def summarize(root, config=None):
 
     for n, entry in rounds.items():
         teaching = entry["teaching"]
-        if n and config and (external := config.get("training", {}).get("expert_root")):
+        if n and config and (not v2 or entry["data"] or n < state["round"] or (n == state["round"] and state["stage"] != "teaching")) and (external := config.get("training", {}).get("expert_root")):
             path = Path(external) / f"round_{n:03}" / "collection.json"
             if path.exists():
                 info = read(path)
@@ -321,7 +337,7 @@ def summarize(root, config=None):
         entry["behavior"]["fractions"] = {key: count / total if total else None for key, count in counts.items()}
         dev = entry["student_performance"]["dev"]
         entry["complete"] = bool(dev and not dev["invalid"]) if n == 0 else round_finished(state, n)
-        if config and config.get("evaluation", {}).get("independent_dev"):
+        if not v2 and config and config.get("evaluation", {}).get("independent_dev"):
             pools = ["dev", "official_dev"]
             if config["method"] == "base" or n == config["rounds"]:
                 pools.append("test")
@@ -333,6 +349,9 @@ def summarize(root, config=None):
             entry["teacher_end_skills"] = teacher["skills"]
             entry["hf_path"] = student_at(root, config, n, required=False)["checkpoint"]
 
+    if v2:
+        from rsiforteaching.evaluation.v2_results import enrich
+        identity.update(enrich(root, config, state, rounds))
     return {**identity, "round": state["round"], "teacher_costs": list(costs.values()),
             "run": str(root), "method": state["method"], "stage": state["stage"], "version": state["version"],
             "teaching_successes": teaching_successes, "actions": dict(actions), "usage": usages,

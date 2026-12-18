@@ -7,6 +7,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from rsiforteaching.config import is_v2
+from rsiforteaching.teacher.appworld_v2 import frozen, select
 from rsiforteaching.data.manifests import manifest_tasks, task_order
 from rsiforteaching.data.trajectory import Trajectory
 from rsiforteaching.evaluation.metrics import require_valid_report
@@ -174,6 +176,8 @@ async def trial(root, output, config, phase, n, task, checkpoint, view):
                   memory_ids=[e["id"] for e in view["history"]] if view else []))
             prompts = Path(config["assets"]) / "student/prompts"
             system = "\n".join((prompts / p).read_text(encoding="utf8") for p in ("system.md", config["benchmark"]["prompt"]))
+            if is_v2(config) and "v2_inputs" in config and system != "\n".join(config["v2_inputs"]["solver"]):
+                raise ValueError("Student instructions changed after initialization")
             history = [dict(role="system", content=system), dict(role="user", content=json.dumps(public, ensure_ascii=False))]
             mode = config["method"] if view else "base"
             student = None if mode == "expert_sft" else Student(config["student"], checkpoint)
@@ -181,8 +185,12 @@ async def trial(root, output, config, phase, n, task, checkpoint, view):
             # A context stop can precede the first decision.
             for name in ("trajectory.jsonl", "teaching_log.jsonl"):
                 (directory / name).touch()
-            agent = await run_rollout(history, config, checkpoint, phase,
-                                      lambda request: choose(mode, request, student, teacher), worker, Trajectory(directory))
+            async def decide(request, *budget):
+                if budget:
+                    return await select(request, student, teacher, *budget)
+                return await choose(mode, request, student, teacher)
+
+            agent = await run_rollout(history, config, checkpoint, phase, decide, worker, Trajectory(directory))
             if type(agent["success"]) is not bool:
                 raise ValueError("Missing official AppWorld verdict")
         write(directory / "agent.json", agent)
@@ -235,11 +243,18 @@ async def run_job(root, config, phase, round_no, learning=None):
                 if not reflection.exists() or "experience_ids" not in read(reflection):
                     learning.submit_reflection(r)
 
-    size = config["learning"]["batch"] if teaching else len(tasks)
+    v2 = teaching and is_v2(config)
+    if v2:
+        learning = None
+        view = frozen(root, config["method"], round_no)
+        if any(r["teacher_version"] != view["version"] for r in completed.values()):
+            raise ValueError("Mismatched frozen teacher")
+    size = config["learning"]["batch"] if teaching and not v2 else len(tasks)
     for start in range(0, len(tasks), size):
         group = tasks[start:start + size]
         failures = []
-        view = batch_view(root, config, round_no, start // size + 1, group) if teaching else None
+        if not v2:
+            view = batch_view(root, config, round_no, start // size + 1, group) if teaching else None
         async with asyncio.TaskGroup() as tg:
             for task in group:
                 tg.create_task(collect(task, view))

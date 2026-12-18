@@ -9,7 +9,7 @@ from uuid import uuid4
 import yaml
 
 from rsiforteaching.attempts import attempt
-from rsiforteaching.config import check_ancestors, load_config, merge, run_dir
+from rsiforteaching.config import comparable_config, check_ancestors, load_config, merge, run_dir
 from rsiforteaching.data.expert import collect_expert, expert_root
 from rsiforteaching.evaluation.collect import collect, workflow_summary
 from rsiforteaching.evaluation.metrics import saved_score
@@ -81,7 +81,7 @@ def evaluation_root(config, split, resume_dir):
     meta["eval_id"] = root.name
     saved = yaml.safe_load((root / "config.yaml").read_text(encoding="utf8"))
     state = read(root / "state.json")
-    if saved != config or state["method"] != "base" or state["student"] != config["student"]["model_path"]:
+    if comparable_config(saved) != comparable_config(config) or state["method"] != "base" or state["student"] != config["student"]["model_path"]:
         raise ValueError("Resume with the same evaluation split, checkpoint and configuration")
     return root
 
@@ -174,6 +174,8 @@ async def dispatch(args):
     resume_training = args.resume_training
     if recover and state["stage"] == "train":
         directory = root / "checkpoints" / f"round_{state['round']:03}"
+        if config.get("protocol") == "appworld_v2":
+            directory = root / "checkpoints/stream"
         # train_student checks the matching iteration and dataset cursor before launching Slime.
         resume_training = (directory / "megatron/latest_checkpointed_iteration.txt").is_file()
     if recover:
