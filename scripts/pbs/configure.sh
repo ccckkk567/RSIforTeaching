@@ -7,7 +7,7 @@ umask 077
 cd "$WORK/code/RSIforTeaching"
 mkdir -p configs/local "$WORK"/{scripts,logs,envs,containers,downloads,models,data,outputs,tmp,runtimes}
 bin="$WORK/scripts"
-for name in submit setup environment download install; do
+for name in submit setup environment download install azure; do
     install -m 700 "scripts/pbs/$name.sh" "$bin/$name.sh"
 done
 for name in training inference; do
