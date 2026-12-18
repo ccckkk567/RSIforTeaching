@@ -14,11 +14,16 @@ unset PYTHONPATH
 export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 cache="$WORK/downloads/$PART"
 mkdir -p "$cache" "$TIKTOKEN_CACHE_DIR"
-# Layer extraction and environment builds can exceed the node-local default.
-export TMPDIR="$WORK/tmp/$PBS_JOBID"
+if [[ $STEP == install && ( $PART == training || $PART == inference ) ]]; then
+    export TMPDIR="${PBS_JOBFS:?Request jobfs for image builds}/$PBS_JOBID"
+    export APPTAINER_CACHEDIR="$TMPDIR/cache"
+    mkdir -p "$APPTAINER_CACHEDIR"
+    df -h "$TMPDIR"
+else
+    export TMPDIR="$WORK/tmp/$PBS_JOBID"
+fi
 mkdir -p "$TMPDIR"
 export APPTAINER_TMPDIR="$TMPDIR"
-engine=(sglang==1.0.0 'cuda-toolkit[nvcc,cccl]==13.0.3' ninja packaging)
 worker=appworld==0.1.3.post1
 if [[ $STEP == download ]]; then
     source "$WORK/scripts/download.sh"

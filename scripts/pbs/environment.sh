@@ -9,6 +9,6 @@ if [[ -n ${PBS_JOBID:-} ]]; then
     export TMPDIR="${PBS_JOBFS:-$WORK/tmp}/$PBS_JOBID"
     mkdir -p "$TMPDIR"
     export APPTAINER_TMPDIR="$TMPDIR" APPTAINER_CACHEDIR="$WORK/downloads/apptainer"
-    export XDG_CACHE_HOME="$WORK/downloads/cache" RSI_ORION_JIT_TMP="$TMPDIR"
+    export XDG_CACHE_HOME="$WORK/downloads/cache"
     export RAY_ADDRESS=local RAY_TMPDIR="$TMPDIR/ray"
 fi

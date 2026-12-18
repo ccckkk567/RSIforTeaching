@@ -2,7 +2,11 @@
 build_image() {
     local dest="$WORK/containers/$1.sif"
     if [[ ! -e $dest ]]; then
-        apptainer build "$dest" "docker-archive:$cache/$1.tar"
+        test -s "$cache/$1.tar"
+        local staged="$WORK/containers/.$1.$PBS_JOBID.sif"
+        apptainer build --mksquashfs-args "-processors 4 -mem 4G" "$staged" "docker-archive:$cache/$1.tar"
+        apptainer inspect "$staged" >/dev/null
+        mv -n "$staged" "$dest"
     fi
     apptainer inspect "$dest" >/dev/null
 }
@@ -59,20 +63,29 @@ for size in ("0.8B", "4B"):
 PY
     ;;
 inference)
-    install_env "$WORK/envs/inference" "$cache/packages" "${engine[@]}"
-    "$WORK/scripts/inference-python" - <<'PY'
+    build_image sglang
+    apptainer exec --cleanenv "$WORK/containers/sglang.sif" /opt/sglang/bin/python - <<'PY'
 from importlib.metadata import version
+print("sglang", version("sglang"), "torch", version("torch"))
+assert version("sglang").split("+")[0] == "1.0.0"
+PY
+    ;;
+models)
+    python3.12 - <<'PY'
 import json, os
 from pathlib import Path
-from safetensors import safe_open
-print("sglang", version("sglang"), "torch", version("torch"))
 for model in ("Qwen3.5-0.8B", "Qwen3.5-4B"):
     root = Path(os.environ["WORK"]) / "models" / model
     index = json.loads((root / "model.safetensors.index.json").read_text())["weight_map"]
     assert index and (root / "tokenizer.json").is_file() and (root / "config.json").is_file()
     for shard in set(index.values()):
-        with safe_open(root / shard, framework="pt", device="cpu") as f:
-            assert set(f.keys()) >= {k for k, v in index.items() if v == shard}
+        with (root / shard).open("rb") as f:
+            length = int.from_bytes(f.read(8), "little")
+            assert 0 < length <= 100_000_000
+            tensors = json.loads(f.read(length))
+            tensors.pop("__metadata__", None)
+            assert set(tensors) >= {k for k, v in index.items() if v == shard}
+            assert f.tell() + max(t["data_offsets"][1] for t in tensors.values()) == os.fstat(f.fileno()).st_size
     print(model, len(index))
 PY
     ;;

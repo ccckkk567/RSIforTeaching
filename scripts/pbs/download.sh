@@ -42,7 +42,10 @@ PY
     packages "$cache/worker" "$worker"
     ;;
 inference)
-    packages "$cache/packages" "${engine[@]}"
+    # The host glibc 2.28 cannot load the manylinux_2_34 SGLang wheel.
+    image sglang lmsysorg/sglang:v1.0.0-cu130
+    ;;
+models)
     for model in Qwen3.5-0.8B Qwen3.5-4B; do
         dest="$WORK/models/$model"
         mkdir -p "$dest"
