@@ -1,4 +1,6 @@
 """Stateless Responses requests built from the current student-visible history."""
+import getpass
+import hashlib
 import json
 import os
 import time
@@ -137,6 +139,12 @@ def parse_reply(data, seconds):
     return reply
 
 
+def _safety_identifier():
+    """Keep the same pseudonym across runs without sending a login or credential."""
+    user = os.getenv("RSI_AZURE_USER_ID", "").strip() or getpass.getuser()
+    return hashlib.sha256(f"rsiforteaching:{user}".encode("utf-8")).hexdigest()
+
+
 def _client(config):
     from openai import AsyncOpenAI
 
@@ -171,6 +179,7 @@ async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=
             return Reply(issue_kind="context_limit",
                          issue=f"Teacher context budget exceeded: {prompt.length} + {budget} > {context}")
         params = dict(model=config["model"], input=prompt.input, store=False, max_output_tokens=budget,
+                      safety_identifier=_safety_identifier(),
                       reasoning={"effort": config["reasoning"]["effort"]})
         if text_format is not None:
             params["text"] = {"format": text_format}

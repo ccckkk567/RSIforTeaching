@@ -125,6 +125,8 @@ class ReflectionInputTest(unittest.IsolatedAsyncioTestCase):
                 params = client.responses.create.await_args.kwargs
                 explicit = {"prompt_cache_options": {"mode": "explicit", "ttl": "30m"}}
                 self.assertEqual(params["extra_body"], explicit)
+                identity = params["safety_identifier"]
+                self.assertRegex(identity, r"^[0-9a-f]{64}$")
                 content = params["input"][-1]["content"]
                 text = content if isinstance(content, str) else "".join(part["text"] for part in content)
                 self.assertIn("Reflection view omitted", text)
@@ -144,6 +146,7 @@ class ReflectionInputTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(client.responses.create.await_count, 2)
                 await self.teacher.structured("evolution", {}, {})
                 params = client.responses.create.await_args.kwargs
+                self.assertEqual(params["safety_identifier"], identity)
                 self.assertEqual(params["extra_body"], explicit)
                 self.assertIsInstance(params["input"][-1]["content"], str)
                 evolution = list(rows(self.root / "teacher_calls.jsonl"))[-1]

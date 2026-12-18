@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sys
 import unittest
@@ -10,7 +11,7 @@ from rsiforteaching.attempts import current_attempt
 from rsiforteaching.config import load_config
 from rsiforteaching.data.records import Reply, Response, ToolCall
 from rsiforteaching.data.trajectory import Trajectory
-from rsiforteaching.integrations.azure_openai import parse_reply, prepare
+from rsiforteaching.integrations.azure_openai import _safety_identifier, parse_reply, prepare
 from rsiforteaching.integrations.teacher_provider import teacher_session
 from rsiforteaching.interaction.controller import choose
 from rsiforteaching.interaction.rollout import run_rollout
@@ -65,6 +66,15 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
         plain = parse_reply(dict(data, output=[progress, output[-1]]), 0)
         self.assertEqual(plain.response, Response(tool_calls=reply.response.tool_calls))
 
+    def test_azure_identity_defaults_to_login_and_supports_cross_cluster_id(self):
+        with patch.dict("os.environ", RSI_AZURE_USER_ID=" "), patch("getpass.getuser", return_value="alice"):
+            login_id = _safety_identifier()
+            self.assertEqual(login_id, hashlib.sha256(b"rsiforteaching:alice").hexdigest())
+        with patch.dict("os.environ", RSI_AZURE_USER_ID="alice", AZURE_OPENAI_API_KEY="rotated"):
+            self.assertEqual(_safety_identifier(), login_id)
+        with patch.dict("os.environ", RSI_AZURE_USER_ID="bob"):
+            self.assertNotEqual(_safety_identifier(), login_id)
+
     async def test_structured_expert_uses_only_validated_action(self):
         client = AsyncMock()
         encoder = SimpleNamespace(encode_ordinary=list)
@@ -78,6 +88,7 @@ class ControllerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(req.model_dump(), original)
             params = client.responses.create.await_args.kwargs
             self.assertFalse(params["store"])
+            self.assertEqual(params["safety_identifier"], _safety_identifier())
             self.assertNotIn("extra_body", params)
             fmt = params["text"]["format"]
             self.assertEqual((fmt["type"], fmt["strict"]), ("json_schema", True))
