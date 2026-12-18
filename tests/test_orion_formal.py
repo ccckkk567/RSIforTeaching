@@ -285,6 +285,23 @@ class Formal(IsolatedAsyncioTestCase):
                            ("--num-rollout", "62"), ("--save-interval", "62")):
             self.assertEqual(second[second.index(key)+1], value)
 
+    async def test_legacy_skips_retired_hf_and_resumes_available_point(self):
+        scripts = Path(__file__).resolve().parents[1] / "scripts/orion"
+        with patch.object(sys, "path", [str(scripts), *sys.path]):
+            import sft_study as study
+        retired, available = self.root / "hf_63", self.root / "hf_60"
+        write(retired / "README.md", {})
+        write(available / "config.json", {"model_type": "qwen3_5"})
+        write(available / "model.safetensors.index.json", {"weight_map": {"a": "a.safetensors", "b": "b.safetensors"}})
+        write(available / "a.safetensors", {})
+        self.assertFalse(study.legacy_weights_available(available))
+        write(available / "b.safetensors", {})
+        points = [("R1-E1", str(retired), None, 1, {}), ("R2-E1", str(available), None, 2, {})]
+        with patch.object(study, "legacy_points", return_value=points), patch.object(study, "evaluate") as evaluate:
+            await study.legacy(self.root, None, None, None, [], "split", None)
+            evaluate.assert_awaited_once_with(self.root / "legacy/R2-E1/eval", None, str(available), [], "split")
+        self.assertTrue((self.root / "legacy/R1-E1/missing.json").exists())
+
     def test_retention_requires_verified_point(self):
         scripts = Path(__file__).resolve().parents[1] / "scripts/orion"
         with patch.object(sys, "path", [str(scripts), *sys.path]):

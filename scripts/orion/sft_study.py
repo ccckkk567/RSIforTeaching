@@ -15,7 +15,7 @@ from rsiforteaching.integrations.slime import check_resume, consumption, launch,
 from rsiforteaching.state import read, write
 from rsiforteaching.workflows.experiment import evaluate_student, initialize
 from sft_inputs import manifest, prepare
-from sft_results import ARMS, SPLIT, collect, legacy_points, metrics, verified
+from sft_results import ARMS, SPLIT, collect, legacy_points, legacy_weights_available, metrics, verified
 
 FORMAL = Path(__file__).resolve().parents[2] / "configs/experiments/appworld-formal.yaml"
 MODEL = "qwen3.5-4B"
@@ -79,7 +79,7 @@ async def legacy(study, old, base, model, tasks, split_path, local):
                 continue
             except (ValueError, OSError, KeyError) as exc:
                 print(point, "invalid historical result", exc)
-        if hf and (Path(hf).is_dir() or metrics(root / "eval").exists()):
+        if hf and (metrics(root / "eval").exists() or legacy_weights_available(hf)):
             try:
                 await evaluate(root / "eval", local, hf, tasks, split_path)
             except Exception as exc:

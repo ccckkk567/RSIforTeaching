@@ -82,6 +82,21 @@ def verified(path, n, hf, tasks):
                 reasoning_median=median(reasons) if reasons else None), details
 
 
+def legacy_weights_available(hf):
+    """Retired exports can still contain a README or an incomplete shard set."""
+    if not hf:
+        return False
+    root = Path(hf)
+    try:
+        if not read(root / "config.json").get("model_type"):
+            return False
+        index = root / "model.safetensors.index.json"
+        shards = set(read(index)["weight_map"].values()) if index.exists() else {"model.safetensors"}
+        return bool(shards) and all((root / s).is_file() and (root / s).stat().st_size for s in shards)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def legacy_points(old, base, r0):
     yield "R0", r0, metrics(base), 0, dict(planned=0, actual_updates=0, cumulative_updates=0)
     planned = cumulative = 0
@@ -142,7 +157,7 @@ def collect(study, old, base, model, tasks):
         if timing.exists():
             row["eval_seconds"] = read(timing).get("seconds")
         row["status"] = "pending"
-        if arm == "legacy" and (not hf or not Path(hf).is_dir()):
+        if arm == "legacy" and not legacy_weights_available(hf):
             row["status"] = "missing"
         if path and path.is_file() and hf:
             try:
