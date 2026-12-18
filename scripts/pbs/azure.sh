@@ -3,6 +3,12 @@
 set -eo pipefail
 umask 077
 unset AZURE_OPENAI_API_KEY OPENAI_API_KEY TINKER_API_KEY HF_TOKEN
+if [[ ${1:-} == analysis ]]; then
+    case "${PBS_QUEUE:-}" in
+        analysis|analysis-exec) ;;
+        *) echo "analysis is ARE-only. Run bash azure.sh inside the allocated ARE session." >&2; exit 2 ;;
+    esac
+fi
 if [[ -z ${PBS_JOBID:-} ]]; then
     source "$(dirname "$0")/runtime.sh"
     cd "$WORK/logs"
@@ -10,9 +16,8 @@ if [[ -z ${PBS_JOBID:-} ]]; then
     queue=${1:-}
     case "$queue" in
         copyq) resources=ncpus=1,mem=4GB ;;
-        analysis) resources=ncpus=20,ngpus=1,mem=90GB ;;
         gpuhopper) resources=ncpus=12,ngpus=1,mem=48GB ;;
-        *) echo "Usage: bash azure.sh copyq|analysis|gpuhopper" >&2; exit 2 ;;
+        *) echo "Usage: bash azure.sh copyq|gpuhopper, or bash azure.sh inside a PBS allocation" >&2; exit 2 ;;
     esac
     id=$(qsub -P "$ACCOUNT" -q "$queue" -N azure -j oe -S /bin/bash \
         -l "$resources,walltime=00:05:00,storage=$STORAGE" -v "WORK=$WORK" "$WORK/scripts/azure.sh")
