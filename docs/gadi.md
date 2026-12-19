@@ -68,6 +68,25 @@ PY
 3. [expert.sh](../scripts/pbs/expert.sh) 专用于 seed 42、已明确跳过 R0 的 R1 作业。标准流程仍用 `--shared-r0`。`--skip-r0` 仅用于 AppWorld v2 Expert SFT，不会导入或生成 R0 成绩。续跑保持原配置和 Run。`--resume-if-exists` 会从已保存阶段恢复，`--through-round 1` 在 R2 前停止。此入口不采集新示范，不调用在线 Teacher。
 4. 在 `$WORK/scripts` 下按需分别执行 `bash expert.sh 0.8B` 或 `bash expert.sh 4B`。每条命令都会提交一份单卡作业，时限分别为 2、4 小时。只重提失败且已修复的那一份。
 
+## Expert R2、R3 并行采集与分轮续训
+
+用于两个尺寸均已跳过 R0 并完成 R1、尚未采集 R2 和 R3 的这一批 Run。保留原先的 `--skip-r0` 和 seed 42。直接调用 `bash expert.sh 0.8B` 或 `bash expert.sh 4B` 仍只跑到 R1。保持联网端 Worker 运行到两轮采集结束。在登录节点同步 main 后核对旧入口，确认没有自定义改动再安装。
+
+```bash
+source /scratch/wd09/sy3812/accept/scripts/runtime.sh
+cd "$REPO"
+git pull --ff-only origin main
+if git show c76a72f:scripts/pbs/expert.sh | cmp -s - "$WORK/scripts/expert.sh" || cmp -s scripts/pbs/expert.sh "$WORK/scripts/expert.sh"; then
+    install -m 700 scripts/pbs/expert.sh scripts/pbs/expert23.sh "$WORK/scripts/"
+fi
+cd "$WORK/scripts"
+bash expert23.sh check
+```
+
+检查通过后执行一次 `bash expert23.sh submit`。检查模式不提交，提交模式会再次检查。两个 normal 作业 ec2、ec3 各申请 4 CPU、16 GB、20 分钟，使用共享 Worker 各自采集 24 题。每个尺寸单独提交两份单卡 gpuhopper 作业。es08r2、es4r2 仅等 ec2 成功，es08r3 等 ec3 和 es08r2 成功，es4r3 等 ec3 和 es4r2 成功。R2 时限分别为 45、55 分钟，R3 加评 57 题后时限为 80、100 分钟。
+
+检查 `qstat -T -u "$USER"` 和 `tail "$WORK/logs/jobs.log"`。部分提交、超时或依赖失败时不要整批重提。先核对各作业的退出码、依赖与 Run 阶段。检查 R3 的 18 题反馈和 57 题 official_dev 成绩，以及 `R3 complete. R4 not started.`。
+
 ## 判断进展和失败原因
 
 ```bash

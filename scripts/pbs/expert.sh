@@ -20,7 +20,7 @@ source "${WORK:?}/scripts/runtime.sh"
 cd "$REPO"
 exec 9>"$WORK/logs/$STUDENT-expert.lock"
 flock -n 9 || exit 1
-unset PYTHONHOME VIRTUAL_ENV PYTHONPATH
+unset PYTHONHOME VIRTUAL_ENV PYTHONPATH RSI_GADI_AZURE_DIR AZURE_OPENAI_API_KEY OPENAI_API_KEY
 module purge
 module load "$PYTHON_MODULE" "${GPU_MODULES[@]}"
 export PYTHONPATH="$REPO/src" HF_HUB_OFFLINE=1
@@ -36,6 +36,21 @@ cli=("$py" -u -m rsiforteaching.cli)
 args=(--config configs/experiments/appworld-v2.yaml --local configs/local/appworld.yaml
       --student "$STUDENT" --seed 42 --method expert_sft)
 expert=$("${cli[@]}" expert-path "${args[@]}" --expert-format json_schema)
-test -s "$expert/round_001/collection.json"
-echo "$PBS_JOBID $STUDENT Expert SFT R1"
-exec "${cli[@]}" run "${args[@]}" --expert-root "$expert" --skip-r0 --through-round 1 --resume-if-exists
+round=${EXPERT_ROUND:-1}
+[[ $round =~ ^[123]$ ]]
+test -s "$expert/round_00$round/collection.json"
+if [[ $round != 1 ]]; then
+    run=$("${cli[@]}" path "${args[@]}")
+    "$py" - "$run" "$round" <<'PY'
+import sys
+from pathlib import Path
+from rsiforteaching.state import read
+
+root, n = Path(sys.argv[1]), int(sys.argv[2])
+state = read(root / "state.json")
+if state["round"] != n or state["stage"] == "done":
+    raise SystemExit(f"Expected R{n}, found {state['round']} {state['stage']} in {root}")
+PY
+fi
+echo "$PBS_JOBID $STUDENT Expert SFT R$round"
+exec "${cli[@]}" run "${args[@]}" --expert-root "$expert" --skip-r0 --through-round "$round" --resume-if-exists
