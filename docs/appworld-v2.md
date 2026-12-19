@@ -1,5 +1,7 @@
 # AppWorld v2 · Batch 1
 
+在 Gadi 上复用外部 Expert 示范前，按 [Gadi 操作与排错](gadi.md) 校验迁移数据。下文默认流程使用共享 R0，Gadi 上明确跳过 R0 的 Expert 作业另见该文。
+
 入口为 [appworld-v2.yaml](../configs/experiments/appworld-v2.yaml)。本批使用 AppWorld 0.1.3.post1、seed 42、Qwen3.5-0.8B 和 Qwen3.5-4B。每个尺寸一个 Base 和三条独立训练线。主比较为 Ours − Static，另外报告 Static − Expert、Ours − Expert。单个种子不能支持跨种子稳定性或各组件的因果结论。
 
 ## 新批次与数据
