@@ -80,3 +80,100 @@ qstat -xf JOBID | grep -E 'job_state|Exit_status|comment =|estimated.start_time|
 - `Q` 排队，`H` 挂起时查 `depend` 和上游退出码，`R` 运行，`F` 已结束。预计启动时间为空时不要猜。`F` 还需查 `Exit_status`、日志和产物。
 - PBS 输出在 `$WORK/logs/expert08.o<数字作业号>` 或 `expert4.o<数字作业号>`。看 traceback 最后一行，再查 Run 下 `logs/attempts/`。`stage=export` 表示训练尚未开始，先查数据。镜像构建成功也不能证明 GPU 训练成功。
 - R1 完成后核对 `checkpoints/round_001/checkpoint.json` 的实际更新数、`evaluations/dev/dev-round-001/metrics.json` 的 18 题结果及停止日志。状态可能已指向 R2 待执行阶段，结合 `R1 complete. R2 not started.` 判断是否按计划停止。
+
+## AppWorld v2 在线 Teacher 与共享 R0
+
+沿用上文的连接、目录和提交前检查。每个用户、每个 Azure 部署使用一个前台 Worker。H200 只把已经构造好的 Responses 请求放到私有的 `$WORK/azure_bridge`，按 Worker 实例和完整 PBS Job ID 隔离。共享目录里有未消费的私有内容，不要公开或提交。两路模拟 RTT 已验证文件往返，八路并发、实际 Azure 耗时及长期稳定性仍需实测。
+
+### 同步和检查 Base
+
+已有环境仅安装新入口。先检查工作区和脚本，若已有不同的 online.sh，先核对差异。不要在活跃作业期间替换它们正在使用的代码。
+
+```bash
+source /scratch/wd09/sy3812/accept/scripts/runtime.sh
+cd "$REPO"
+git status -sb
+git pull --ff-only origin main
+install -m 700 scripts/pbs/online.sh "$WORK/scripts/online.sh"
+cmp scripts/pbs/online.sh "$WORK/scripts/online.sh"
+module load "$PYTHON_MODULE"
+run_path() {
+    (cd "$REPO" && PYTHONPATH="$REPO/src" "$CONTROL/bin/python" -m rsiforteaching.cli path \
+        --config configs/experiments/appworld-v2.yaml --local configs/local/appworld.yaml \
+        --student "qwen3.5-$1" --method "$2" --seed 42)
+}
+qstat -T -u "$USER"
+tail "$WORK/logs/jobs.log"
+for size in 0.8B 4B; do
+    base=$(run_path "$size" base) || break
+    echo "$base"
+    if test -f "$base/state.json"; then cat "$base/state.json"; fi
+done
+cd "$WORK/scripts"
+```
+
+按预算设置 `WALL_08` 和 `WALL_4` 为 HH:MM:SS，训练要覆盖一次有效 checkpoint。只在相应尺寸缺 Base 时单独提交，已有作业不要重复提交。Base 不依赖 Worker。
+
+```bash
+bash online.sh 0.8B base "${WALL_08:?}"
+bash online.sh 4B base "${WALL_4:?}"
+```
+
+在线入口通过 CLI 查找同尺寸、同 seed 的 Base，传入 `--shared-r0`。沿用 `shared_score()` 对 test/done 阶段、dev 与 official_dev 成绩、任务和来源的校验。不要使用 Expert 的跳过 R0 选项。
+
+### 在联网端启动和停止
+
+使用 NCI 许可的联网端。仅在确认允许持续调用 Azure 时使用 Persistent Session，否则在已分配的 copyq 作业内运行，注意 10 小时时限并安排与 GPU 作业重叠。仅在联网端以现有安全方式提供 `AZURE_OPENAI_API_KEY`，不要把密钥放进 qsub、共享消息或日志。不要导出整个提交环境。
+
+```bash
+source /scratch/wd09/sy3812/accept/scripts/runtime.sh
+cd "$REPO"
+umask 077
+module load "$PYTHON_MODULE"
+PYTHONPATH="$REPO/src" "$CONTROL/bin/python" -u scripts/pbs/azure_worker.py \
+    --root "$WORK/azure_bridge" --concurrency 8 --per-job 2
+```
+
+保持前台运行，首个心跳表示客户端已创建，启动不发推理请求。每 5 秒更新心跳，超过 30 秒视为离线。空闲轮询退避至 0.5 秒。每个作业最多 2 个在途调用，全局最多 8 个，按实际配额和 429 调低。所有作业结束后用 Ctrl+C 或 SIGTERM 停止接单，等待在途请求结束。不要由单个 GPU 作业管理共享 Worker。
+
+### 按顺序提交和验证
+
+回到加载过 runtime.sh 和 run_path 的提交终端。每次提交前检查队列、对应 Run 状态和脚本。每行只提交一个单卡作业。先运行 0.8B Static，确认第一条成功 Post 和 AppWorld 后续执行后，再逐条选择其余作业。
+
+```bash
+cd "$WORK/scripts"
+run=$(run_path 0.8B static_teaching)
+if test -f "$run/state.json"; then cat "$run/state.json"; fi
+bash online.sh 0.8B static_teaching "${WALL_08:?}"
+```
+
+在本次 Attempt 已创建后检查记录。若有多个 Attempt，按启动时间核对目标目录。
+
+```bash
+attempt=$(ls -dt "$run"/logs/attempts/*/ | head -1)
+cat "$attempt/attempt.json"
+"$CONTROL/bin/python" - "$attempt/teacher_calls.jsonl" <<'PY'
+import json, sys
+for line in open(sys.argv[1]):
+    call = json.loads(line)
+    if call["purpose"] == "teaching" and call.get("phase") == "post" and not call.get("issue"):
+        print(call["time"], call["source_id"], call["usage"])
+        break
+PY
+```
+
+确认真实 token 用量和 queue_seconds、api_seconds、transport_seconds、total_seconds。后者和 seconds 相同，不能累加。只按各 Attempt 的 teacher_calls.jsonl 计费，不从 Worker 重复统计。
+
+```bash
+bash online.sh 0.8B ours "${WALL_08:?}"
+bash online.sh 4B static_teaching "${WALL_4:?}"
+bash online.sh 4B ours "${WALL_4:?}"
+```
+
+R1 按上文检查 checkpoint、18 题反馈评测和停止日志，允许零更新。Static 保持 v000，Ours 完成反思与演化并发布 v001。
+
+### 中断和恢复
+
+排队最多 120 秒，总等待最多 1020 秒，外层取消优先。若日志出现 `uncertain`，按请求 ID 核对旧实例对应 Job 的 results、processing 和该 Attempt 调用记录。已有结果优先，不能根据 processing 文件推断 Azure 没有计费。重启 Worker 使用新目录，不自动接管旧请求。SDK 自身仍可能重试。
+
+核实没有活跃副本且未决请求已处理后，按原命令续跑，沿用 `--resume-if-exists`。未落盘的任务重新执行时可能产生新调用。切回直连时停止使用在线入口并 `unset RSI_GADI_AZURE_DIR`，无需迁移 Run 或 checkpoint。H200 的出网限制仍然存在。

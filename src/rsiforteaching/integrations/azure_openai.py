@@ -101,6 +101,14 @@ def _issue_kind(code):
     return None
 
 
+def service_code(error):
+    if isinstance(error.body, dict):
+        detail = error.body.get("error", error.body)
+        if isinstance(detail, dict):
+            return detail.get("code") or error.code
+    return error.code
+
+
 def parse_reply(data, seconds):
     status = data.get("status")
     output = [item for item in data.get("output") or [] if item.get("type") != "reasoning"]
@@ -194,7 +202,21 @@ async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=
                 items = [*prompt.input[:-1], {**user, "content": blocks}]
                 if _input_length(items, prompt.tools, encoding) + budget <= context:
                     params["input"] = items
-        if clients is None:
+        root = os.getenv("RSI_GADI_AZURE_DIR")
+        if root:
+            from .gadi_azure import exchange
+
+            packet = await exchange(root, params)
+            if packet["status"] == "failed":
+                code = packet.get("code")
+                status = packet.get("status_code")
+                request_id = packet["request_id"]
+                if status and (kind := _issue_kind(code)):
+                    return Reply(issue_kind=kind, issue=f"Azure HTTP {status}: {code} ({request_id})",
+                                 raw={"status_code": status, "code": code})
+                raise RuntimeError(f"Azure request {request_id} failed: {status or ''} {code or packet['error']}")
+            data = packet["data"]
+        elif clients is None:
             async with _client(config) as client:
                 result = await client.responses.create(**params)
         else:
@@ -209,14 +231,21 @@ async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=
     except Exception as error:
         # SDK errors can include credentials or request data. Keep only the service code and status.
         if isinstance(error, openai.APIStatusError):
-            code = error.code
-            if isinstance(error.body, dict):
-                detail = error.body.get("error", error.body)
-                if isinstance(detail, dict):
-                    code = detail.get("code") or code
+            code = service_code(error)
             if kind := _issue_kind(code):
                 return Reply(issue_kind=kind, issue=f"Azure HTTP {error.status_code}: {code}",
                              raw={"status_code": error.status_code, "code": code})
             raise RuntimeError(f"Azure teacher HTTP {error.status_code}: {code or type(error).__name__}") from None
         raise RuntimeError(f"Azure teacher request failed: {type(error).__name__}") from None
-    return parse_reply(result.model_dump(mode="json", exclude_none=True), time.monotonic() - start)
+    if not root:
+        data = result.model_dump(mode="json", exclude_none=True)
+    elapsed = time.monotonic() - start
+    try:
+        reply = parse_reply(data, elapsed)
+    except RuntimeError as error:
+        if root:
+            raise RuntimeError(f"{error} ({packet['request_id']})") from None
+        raise
+    if root:
+        reply.usage.update(packet["timing"], total_seconds=elapsed)
+    return reply
