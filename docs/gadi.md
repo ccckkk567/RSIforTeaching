@@ -31,7 +31,7 @@ ssh -4 -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 gadi
 |---|---|---|
 | normal 4 核采集 24 题 | 约 12 分钟，含冷启动 | 暂留 20 分钟 |
 | 单卡 H200 Expert，8 次更新加 18 题反馈 | 0.8B 约 21–23 分钟，4B 约 26 分钟 | 4B 仅有从 train 续跑的样本。更新数和上下文长度变化时重新估算，覆盖 checkpoint 保存 |
-| 单卡 H200 Ours R1，启动至 24 题教学数据导出 | 从 Attempt 开始算，0.8B 约 17 分钟，4B 约 13 分钟 | 还需训练、推理服务切换、反馈、诊断、反思和演化。等整轮结束后再缩短时限 |
+| 单卡 H200 Ours R1，含反馈与演化 | 0.8B 用时 42:35，4B 用时 42:05 | R2 暂按 70、65 分钟申请。0.8B 在 Expert R3 的反馈阶段曾耗时约 25 分钟。R3 需另计 Official Dev |
 
 第 3、6、9 轮另有 57 题 Official Dev，第 9 轮还需 168 题 Test。按实际缺少的阶段另计，保留冷启动和长任务余量。时限较短可能增加回填机会，不能据此预测排队时间。
 
@@ -202,6 +202,14 @@ bash online.sh 4B ours "${WALL_4:?}"
 ```
 
 R1 按上文检查 checkpoint、18 题反馈评测和停止日志，允许零更新。Static 保持 v000，Ours 完成反思与演化并发布 v001。
+
+续跑时第四个参数指定当前轮次。省略时教学作业仍只跑到 R1。R2 起提交前检查同名作业、Run 轮次和 Worker，教学起点另查上轮权重与 Teacher 快照。4B R1 的 PBS 内存记录达到 90 GB，后续轮次申请 120 GB。两份 Ours R2 可独立提交，无需单独采集。
+
+```bash
+cd "$WORK/scripts"
+bash online.sh 0.8B ours 01:10:00 2
+bash online.sh 4B ours 01:05:00 2
+```
 
 ### 中断和恢复
 
