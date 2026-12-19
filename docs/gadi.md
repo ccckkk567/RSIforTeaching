@@ -23,6 +23,18 @@ ssh -4 -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 gadi
 - 使用 PBS。联网下载用 `copyq`，离线安装和构建用 `normal`，H200 用 `gpuhopper`。计算和大下载交给作业。单卡优先，本项目单作业最多 4 卡、同时最多 8 卡。按实际阶段估算 walltime。不要套用 Orion 的 Slurm 入口。
 - 本次 `copyq` 对 Azure 的无凭据 GET 返回 HTTP 401 和请求 ID，只证明端点可达。`gpuhopper` 上 DNS 成功但 HTTPS 报 `ConnectError`。不能据此认定密钥失效或在线 Teacher 可用。普通 `qsub -q analysis` 被 PBS 以 ARE 专用为由拒绝，增加 CPU、GPU 无法解决。在线 Teacher 方案仍需单独验证。详见[悉尼大学联网说明](https://sydney-informatics-hub.github.io/usyd-gadi-onboarding-guide/notebooks/08_job_script.html#lack-of-internet-access-on-compute-nodes)。
 
+## 按实测耗时估算回填时限
+
+先查本地 `outputs/gadi-walltime.md` 的逐作业记录（不进 Git）。用 PBS 的 `resources_used.walltime` 比较相同尺寸、起始阶段和评测范围的已完成作业。排队和等待依赖的时间单列。以下是 2026-12-19 AppWorld v2、并发 2 的首批参考，未改提交脚本。
+
+| 工作量 | 已观察到的时长 | 申请时考虑 |
+|---|---|---|
+| normal 4 核采集 24 题 | 约 12 分钟，含冷启动 | 暂留 20 分钟 |
+| 单卡 H200 Expert，8 次更新加 18 题反馈 | 0.8B 约 21–23 分钟，4B 约 26 分钟 | 4B 仅有从 train 续跑的样本。更新数和上下文长度变化时重新估算，覆盖 checkpoint 保存 |
+| 单卡 H200 Ours R1，启动至 24 题教学数据导出 | 从 Attempt 开始算，0.8B 约 17 分钟，4B 约 13 分钟 | 还需训练、推理服务切换、反馈、诊断、反思和演化。等整轮结束后再缩短时限 |
+
+第 3、6、9 轮另有 57 题 Official Dev，第 9 轮还需 168 题 Test。按实际缺少的阶段另计，保留冷启动和长任务余量。时限较短可能增加回填机会，不能据此预测排队时间。
+
 ## 迁移 Expert 后，先核对再申请 GPU
 
 上次只改了 `demonstrations/index.jsonl`，对应 `rollouts/<id>/result.json` 的 `directory` 仍指向旧机器。两个模型都能显示 `Shared Expert R1: 20/24 successful`，随后在 `export` 报 `Changed expert result`。[导出器](../src/rsiforteaching/data/dataset.py) 会比较整条记录。只查成功数或文件是否存在会漏掉该问题。
