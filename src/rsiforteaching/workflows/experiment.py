@@ -317,6 +317,9 @@ async def _run_stages(root, config, stop_after, resume_training, reporter, throu
                 advance_round(root, config, n, previous_dev=n)
                 publish_ready = True
             elif stage == "test":
+                if stop_after == "before_test":
+                    print(f"R{n} ready for final Test.", flush=True)
+                    break
                 await evaluate_student(root, config, "test", n, current, service)
                 update(root, stage="done")
                 publish_ready = True

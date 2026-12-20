@@ -75,6 +75,20 @@ class Formal(IsolatedAsyncioTestCase):
                 await _run_stages(root, cfg, "teaching", False, None)
                 self.assertEqual(teach.await_args.args[2], 2)
 
+    async def test_final_test_separate_job(self):
+        cfg = self.config
+        root = run_dir(cfg)
+        initialize(root, cfg)
+        update(root, round=cfg["rounds"], stage="test")
+        mod = "rsiforteaching.workflows.experiment"
+        with patch(mod + ".StudentService.activate"), patch(mod + ".evaluate_student") as evaluate:
+            state = await _run_stages(root, cfg, "before_test", False, None)
+            self.assertEqual(state["stage"], "test")
+            evaluate.assert_not_awaited()
+            state = await _run_stages(root, cfg, None, False, None)
+            self.assertEqual(state["stage"], "done")
+            self.assertEqual(evaluate.await_args.args[2], "test")
+
     async def test_r1_recovery_uses_the_saved_stage(self):
         cfg = self.config
         cfg["inference"]["python"] = "inference-python"

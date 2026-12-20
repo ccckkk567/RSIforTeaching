@@ -73,7 +73,7 @@ if [[ ${V3_ACTION:?} == collect ]]; then
     exec "${cli[@]}" collect-expert "${cfg[@]}" --round "$ROUND"
 fi
 
-[[ $V3_ACTION =~ ^(run|evaluate)$ && ${SIZE:?} =~ ^(0\.8B|4B)$ &&
+[[ $V3_ACTION =~ ^(run|evaluate|final_test)$ && ${SIZE:?} =~ ^(0\.8B|4B)$ &&
    ${METHOD:?} =~ ^(base|expert_sft|static_teaching|ours)$ ]] || exit 2
 module load "${GPU_MODULES[@]}"
 export RAY_TMPDIR="$PBS_JOBFS/r"
@@ -104,7 +104,14 @@ if [[ $V3_ACTION == evaluate ]]; then
           --eval-concurrency 16 --inference-seed "$INFERENCE_SEED")
     if [[ -n ${RESUME_DIR:-} ]]; then args+=(--resume-dir "$RESUME_DIR"); fi
 else
-    args=(run "${cfg[@]}" --method "$METHOD" --resume-if-exists)
+    args=(run "${cfg[@]}" --method "$METHOD")
+    if [[ $V3_ACTION == final_test ]]; then
+        [[ $METHOD != base && ${ROUND:?} == 9 ]] || exit 2
+        args+=(--resume --final-test-only)
+    else
+        args+=(--resume-if-exists)
+        if [[ ${PAUSE_BEFORE_TEST:-0} == 1 ]]; then args+=(--pause-before-test); fi
+    fi
     if [[ $METHOD != base ]]; then
         [[ ${ROUND:?} =~ ^[1-9]$ ]] || exit 2
         base=$("${cli[@]}" path "${cfg[@]}" --method base)
@@ -115,7 +122,7 @@ else
                 test -s "$expert/round_00$i/collection.json" || { echo "Missing Expert R$i" >&2; exit 1; }
             done
             args+=(--expert-root "$expert")
-        else
+        elif [[ $V3_ACTION != final_test ]]; then
             use_worker
         fi
     fi

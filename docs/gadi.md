@@ -26,6 +26,8 @@ PBS 运行 `$WORK/scripts/v3.sh` 时传入 `WORK` 和下表变量。脚本本身
 
 SIZE 取 `0.8B` 或 `4B`。METHOD 取 `base`、`expert_sft`、`static_teaching` 或 `ours`。教学与诊断并发 4，评测并发 16。
 
+R9 分作业时，训练用 `V3_ACTION=run,ROUND=9,PAUSE_BEFORE_TEST=1`，在 Dev 和所需的演化完成后停在 test。对应的 Test Normal 用同一 SIZE、METHOD 和 `V3_ACTION=final_test,ROUND=9`，以 afterok 依赖该训练。它只续跑原 Run 的最终测试，结果写入 `evaluations/test/test-round-009`，完成后进入 done，无需再提交独立副本。
+
 ### 独立训练 Static R1–R6
 
 在 Gadi 登录节点首次提交 Static 时，依次传入 0.8B、4B 的 Base 作业号。保留现有 Azure Worker，无需另开 tmux。

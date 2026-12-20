@@ -179,6 +179,10 @@ async def dispatch(args):
             raise ValueError(f"Run files without state.json, inspect before starting: {target}")
     root = open_run(config, resume)
     state = read(root / "state.json")
+    if getattr(args, "final_test_only", False) and (
+        state["round"] != config["rounds"] or state["stage"] not in ("test", "done")
+    ):
+        raise ValueError("Final Test requires a completed final training round")
     if args.resume_training and state["stage"] != "train":
         raise ValueError("--resume-training requires an interrupted train stage")
     if args.command == "teach" and state["stage"] not in ("baseline", "teaching"):
@@ -196,8 +200,10 @@ async def dispatch(args):
     if recover:
         print(f"{'Resume' if resume else 'Start'} R{state['round']} {state['stage']} "
               f"resume_training={resume_training} through_round={through}", flush=True)
-    return await run_experiment(root, config, "teaching" if args.command == "teach" else None,
-                                resume_training, through_round=through)
+    stop = "teaching" if args.command == "teach" else None
+    if getattr(args, "pause_before_test", False):
+        stop = "before_test"
+    return await run_experiment(root, config, stop, resume_training, through_round=through)
 
 
 def main():
@@ -238,6 +244,9 @@ def main():
                 mode.add_argument("--resume-if-exists", action="store_true",
                                   help="Start a missing Run or recover its saved stage and training checkpoint")
                 sub.add_argument("--through-round", type=int, help="Pause before the following round of this Run")
+                final = sub.add_mutually_exclusive_group()
+                final.add_argument("--pause-before-test", action="store_true", help="Leave final Test for a separate job")
+                final.add_argument("--final-test-only", action="store_true", help="Resume only the final Test stage")
             sub.add_argument("--resume-training", action="store_true", help="Restore the active round's training checkpoint")
     for name in ("export-sft", "train"):
         sub = subs.add_parser(name)
