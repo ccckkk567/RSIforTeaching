@@ -207,6 +207,25 @@ class V2(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all((directory/f"hf_{i}").exists() for i in (1, 3)))
 
     async def test_two_channels(self):
+        await self.check_channels(24, 18)
+
+    async def test_v3_channels(self):
+        from scripts.appworld.prepare_v3 import extend
+        self.cfg = load_config("configs/experiments/appworld-v3.yaml")
+        self.cfg["output_root"] = str(self.tmp)
+        self.cfg["student"]["model_path"] = str(self.tmp)
+        self.root = run_dir(self.cfg)
+        initialize(self.root, self.cfg)
+        tasks = sum(self.schedule["groups"], []) + self.feedback
+        schedule = extend(self.schedule["groups"], self.feedback, {t: int(t[-1]) for t in tasks})
+        folder = self.tmp / "v3splits"
+        write(folder / "schedule.json", schedule)
+        (folder / "train.txt").write_text("\n".join(tasks))
+        self.cfg["benchmark"]["splits"]["train"] = str(folder / "train.txt")
+        self.feedback = [f"d{i}_{j}" for i in range(19) for j in (1, 2, 3)]
+        await self.check_channels(30, 57)
+
+    async def check_channels(self, teaching_count, feedback_count):
         cfg, root = self.cfg, self.root
         def report(task, folder, n):
             directory = root / folder / task
@@ -235,15 +254,15 @@ class V2(unittest.IsolatedAsyncioTestCase):
             if stage.endswith("cohort"):
                 self.assertEqual(set(body["skills"]), {"reflection"})
                 if stage == "learning_cohort":
-                    self.assertEqual(len(body["cards"]), 18)
+                    self.assertEqual(len(body["cards"]), feedback_count)
                     for term in ("training", "teaching", "revise", "accept", "draft"):
                         self.assertNotIn(term, str(body))
                 return {"patterns": [], "cohort_summary": "Observed"}
             self.assertEqual(body["open_change_ids"], [])
             self.assertIn("feedback.transitions.gained", body["allowed_refs"])
             self.assertEqual(body["metrics"]["feedback.transitions"]["gained"], 0)
-            self.assertEqual(len(body["teaching_cards"]), 24)
-            self.assertEqual(len(body["learning_cards"]), 18)
+            self.assertEqual(len(body["teaching_cards"]), teaching_count)
+            self.assertEqual(len(body["learning_cards"]), feedback_count)
             return dict(skills_update={k: dict(operation="unchanged", content=None, rationale=None,
                         hypothesis=None, expected_observation=None, evidence_refs=[]) for k in learning.STAGES},
                         prior_reviews=[], refreshed_bottlenecks=[], change_summary="Keep")
@@ -256,14 +275,14 @@ class V2(unittest.IsolatedAsyncioTestCase):
         with patch.object(learning, "ask", side_effect=invalid) as rejected:
             with self.assertRaises(learning.InvalidEvidence):
                 await learning.learn(root, cfg, 1)
-            self.assertEqual(rejected.await_count, 25)
+            self.assertEqual(rejected.await_count, teaching_count + 1)
             self.assertFalse((root / "reflections/round_001/T01.json").exists())
-            self.assertTrue((root / "reflections/round_001/T24.json").exists())
+            self.assertTrue((root / f"reflections/round_001/T{teaching_count}.json").exists())
         with patch.object(learning, "ask", side_effect=fake) as calls:
             await learning.learn(root, cfg, 1)
             await learning.learn(root, cfg, 1)
-            self.assertEqual(calls.await_count, 1 + 18 + 2 + 1)
-            self.assertEqual(calls.await_count + rejected.await_count - 2, 45)
+            self.assertEqual(calls.await_count, 1 + feedback_count + 2 + 1)
+            self.assertEqual(calls.await_count + rejected.await_count - 2, teaching_count + feedback_count + 3)
 
     def test_terminal_test_point(self):
         from rsiforteaching.evaluation.v2 import origin

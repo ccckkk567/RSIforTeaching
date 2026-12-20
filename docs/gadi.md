@@ -2,6 +2,24 @@
 
 本页记录本项目在 Gadi 上验证过的操作和故障。实验协议见 [AppWorld v2](appworld-v2.md)，Run 管理见 [实验配置](experiments.md)。队列限制以 [NCI 队列与计费表](https://opus.nci.org.au/spaces/Help/pages/236881198/Queue+Limits+and+Charge+Rates) 和当次 PBS 返回为准。
 
+## AppWorld V3
+
+使用 [V3 配置](../configs/experiments/appworld-v3.yaml) 和 [PBS 入口](../scripts/pbs/v3.sh)。官方 Train 的 90 题按 30 题一组轮转 3 次。官方 Dev 的 57 题全部用于反馈，不另做独立 Dev。Base R0 和各训练线 R9 自动评测 Test Normal，最终作业的 walltime 需包含这次评测。
+
+V3 的 Run 位于 `outputs/v3`，共享 Expert 位于 `outputs/_expert/appworld_v3`。首次准备使用 `scripts/appworld/prepare_v3.py --local configs/local/appworld.yaml --apply`。R1–R6 每轮保留 V2 的 24 条记录（包括正常失败），各补采 6 题。R7–R9 各采集 30 题。复用来源见每轮 `reuse.json`，原始 API 用量留在 V2。
+
+加载 `$WORK/scripts/runtime.sh` 后，在仓库根目录用 `bash scripts/pbs/v3.sh check` 查看状态。需要启动新版 Worker 时，在 Persistent Session 中使用 `bash scripts/pbs/v3.sh worker`，全局并发 8、单作业 4。已有 Worker 继续使用原参数，切换前先等待在途请求结束。
+
+PBS 运行 `$WORK/scripts/v3.sh` 时传入 `WORK` 和下表变量。脚本本身不提交作业。
+
+| V3_ACTION | 变量 | 用途 |
+|---|---|---|
+| collect | ROUND=1 至 9 | CPU 补采指定轮次，两个尺寸共用 |
+| run | SIZE、METHOD，训练另传 ROUND | 单卡运行 Base 或从原目录续训至指定轮次。训练依赖同尺寸 Base，Expert 还需相应轮次采集完成 |
+| evaluate | SIZE、METHOD、SPLIT、INFERENCE_SEED，可选 RESUME_DIR | 独立评测 Base R0 或训练线 R9，SPLIT 取 test 或 test_challenge |
+
+SIZE 取 `0.8B` 或 `4B`。METHOD 取 `base`、`expert_sft`、`static_teaching` 或 `ours`。教学与诊断并发 4，评测并发 16。
+
 ## 每次连接前
 
 1. 只使用 NCI 许可的账号和连接方式。每次 SSH、SCP、重连前实测公网出口。检测超时、结果冲突、非 AU 或无法确认 SSH 与检测走同一路径时停止。浏览器能打开网页、代理节点名和上次检测均不能代替本次检查。

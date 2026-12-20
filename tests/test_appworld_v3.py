@@ -1,13 +1,16 @@
+import asyncio
 import random
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from scripts.appworld.prepare_v3 import extend, seed_round, FILES
 from rsiforteaching.config import load_config, run_dir
-from rsiforteaching.data.expert import expert_root, ordered_tasks
-from rsiforteaching.data.manifests import task_order
+from rsiforteaching.data.expert import collect_expert, expert_data, expert_root, ordered_tasks
+from rsiforteaching.data.manifests import bind_v2_inputs, task_order
 from rsiforteaching.evaluation.v2 import expected_splits
+from rsiforteaching.integrations.appworld import run_job
 from rsiforteaching.state import read, rows, write
 
 
@@ -47,14 +50,19 @@ class V3(unittest.TestCase):
         with self.assertRaises(ValueError):
             task_order(sum(self.plan["groups"], []), cfg, "teaching", 6)
 
-    def test_seed_keeps_failures_and_checks_index(self):
+    def batch(self):
         batch = []
         for i, task in enumerate(self.old[0]):
             folder = self.tmp / "old" / "rollouts" / str(i)
             folder.mkdir(parents=True)
             for name in FILES:
-                (folder / name).write_text("{}")
-            batch.append(dict(id=str(i), task=task, task_success=i != 0, student="old", directory=str(folder)))
+                (folder / name).write_text('{"event":"observation"}')
+            batch.append(dict(id=str(i), task=task, task_success=i != 0, student="old", directory=str(folder),
+                              status="passed" if i else "failed", phase="teaching", round=1, teacher_version=None))
+        return batch
+
+    def test_seed_keeps_failures_and_checks_index(self):
+        batch = self.batch()
         for apply in (True, False):
             seed_round(self.cfg, 1, batch, apply)
         root = expert_root(self.cfg) / "round_001"
@@ -65,3 +73,27 @@ class V3(unittest.TestCase):
         (root / "rollouts/0/trajectory.jsonl").write_text("changed")
         with self.assertRaisesRegex(ValueError, "Changed V3"):
             seed_round(self.cfg, 1, batch, True)
+
+    def test_only_six_new_trials_and_no_resampling(self):
+        cfg = self.cfg
+        bind_v2_inputs(cfg, expert=True)
+        seed_round(cfg, 1, self.batch(), True)
+        calls = []
+
+        async def trial(root, output, config, phase, n, task, checkpoint, view):
+            calls.append(task)
+            folder = output / task
+            report = dict(id=task, task=task, student=checkpoint, directory=str(folder),
+                          phase=phase, round=n, status="passed", task_success=True, teacher_version=None)
+            write(folder / "result.json", report)
+            return report
+
+        with patch("rsiforteaching.integrations.appworld.trial", trial):
+            for _ in range(2):
+                info = asyncio.run(collect_expert(cfg, 1, run_job))
+                self.assertEqual((info["total"], info["passed"]), (30, 29))
+        self.assertCountEqual(calls, set(ordered_tasks(cfg, 1)) - set(self.old[0]))
+        cfg["training"]["expert_root"] = str(expert_root(cfg))
+        _, selected = expert_data(cfg, 1)
+        self.assertEqual(len(selected), 29)
+        self.assertTrue(all(read(Path(r["directory"]) / "result.json") == r for r in selected))

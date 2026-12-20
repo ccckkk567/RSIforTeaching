@@ -106,7 +106,8 @@ async def serve(instance, client, model, stop, concurrency=8, per_job=2):
                 break
             if time.monotonic() >= next_beat or stop.is_set() != draining:
                 draining = stop.is_set()
-                beat = dict(instance=instance.name, updated=time.time(), draining=draining)
+                beat = dict(instance=instance.name, updated=time.time(), draining=draining,
+                            concurrency=concurrency, per_job=per_job)
                 await asyncio.to_thread(write, heartbeat, beat)
                 next_beat = time.monotonic() + HEARTBEAT
             if stop.is_set():
@@ -153,7 +154,7 @@ async def main(args):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.is_symlink() or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise RuntimeError("Use a private Azure directory (0700)")
-    teacher = load_config("configs/experiments/appworld-v2.yaml", method="ours",
+    teacher = load_config(args.config, method="ours",
                           local="configs/local/appworld.yaml")["teacher"]
     stop = asyncio.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -169,6 +170,7 @@ async def main(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--config", default="configs/experiments/appworld-v2.yaml")
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--per-job", type=int, default=2)
     args = parser.parse_args()
