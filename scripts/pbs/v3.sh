@@ -117,6 +117,9 @@ else
             args+=(--expert-root "$expert")
         else
             use_worker
+            if [[ $METHOD == static_teaching && ${STATIC_R1:-} == 1 ]]; then
+                "$py" -u scripts/pbs/static_r1.py "$SIZE"
+            fi
         fi
     fi
 fi

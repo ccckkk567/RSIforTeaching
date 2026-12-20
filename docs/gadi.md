@@ -26,6 +26,27 @@ PBS 运行 `$WORK/scripts/v3.sh` 时传入 `WORK` 和下表变量。脚本本身
 
 SIZE 取 `0.8B` 或 `4B`。METHOD 取 `base`、`expert_sft`、`static_teaching` 或 `ours`。教学与诊断并发 4，评测并发 16。
 
+### 从 Ours R1 启动 Static
+
+在 Ours R2 保存前，从 Persistent Session 的独立 tmux 窗口执行下列命令。两个参数依次为 0.8B、4B 仍在队列中的 Ours R1–3 作业号。保留原有 Azure Worker。
+
+```bash
+bash scripts/pbs/v3_r6.sh static "$OURS08_R3" "$OURS4_R3"
+```
+
+每个尺寸的 Static R2–3 等对应的 Ours R1–3 成功。Static R3 Test Normal 和 R4–6 都等 Static R2–3 成功，R6 Test Normal 等 Static R4–6 成功。每次评测用 seed 42。提交不会修改已有作业。两个尺寸的训练时限分别为 95/135 分钟和 110/160 分钟，每份评测 40 分钟。
+
+提交后脚本每 15 秒检查 R1 是否发布，给同一文件系统上的 Megatron 分片和游标建立硬链接，单独写入 R1 迭代号。看到 `Both R1 snapshots ready` 前可断开 SSH，需保留 tmux。若监看中断，在 R1 原件仍存在时可以单独恢复监看，避免重复提交。
+
+```bash
+source /scratch/wd09/sy3812/accept/scripts/runtime.sh
+cd "$REPO"
+module load "$PYTHON_MODULE"
+PYTHONPATH="$REPO/src" "$CONTROL/bin/python" -u scripts/pbs/static_r1.py watch
+```
+
+Static 首次在计算节点启动时导入 R0 Dev、R1 教学数据和 B1 训练状态，复用 Ours 的 R1 HF 权重。来源记在 `reuse.json`。不导入 Ours 的反思、Memory、演化版本或 API 账单。R1 优化器或游标已被清理时停止，不能只用 HF 权重代替续训。
+
 ## 每次连接前
 
 1. 只使用 NCI 许可的账号和连接方式。每次 SSH、SCP、重连前实测公网出口。检测超时、结果冲突、非 AU 或无法确认 SSH 与检测走同一路径时停止。浏览器能打开网页、代理节点名和上次检测均不能代替本次检查。
