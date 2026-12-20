@@ -22,6 +22,10 @@ from rsiforteaching.workflows.sources import student_at, workflow_config
 
 
 def evaluation_config(args):
+    concurrency = getattr(args, "eval_concurrency", None)
+    seed = getattr(args, "inference_seed", None)
+    if (concurrency is not None or seed is not None) and not args.source_run:
+        raise ValueError("Evaluation overrides require --source-run")
     if args.source_run is None and args.source_round is None:
         if not args.config or not args.checkpoint:
             raise ValueError("External evaluation requires --config and --checkpoint")
@@ -47,6 +51,15 @@ def evaluation_config(args):
                 if field not in allowed[section]:
                     raise ValueError(f"Invalid evaluation override: {section}.{field}")
         config = merge(config, overlay)
+    if concurrency is not None:
+        if concurrency < 1:
+            raise ValueError("--eval-concurrency must be positive")
+        config["evaluation"]["concurrency"] = concurrency
+    if seed is not None:
+        extra = config["inference"].setdefault("extra_args", [])
+        if not 0 <= seed < 2**31 or any(str(a).partition("=")[0] == "--random-seed" for a in extra):
+            raise ValueError("Invalid or duplicate inference seed")
+        extra.extend(["--random-seed", str(seed)])
     config["standalone"] = dict(source_run=str(origin), source_method=config["method"], source_round=n,
                                 split=args.split, **info)
     config["method"] = "base"
@@ -199,6 +212,8 @@ def main():
             sub.add_argument("--checkpoint")
             sub.add_argument("--source-run")
             sub.add_argument("--source-round", type=int)
+            sub.add_argument("--eval-concurrency", type=int, help="Parallel tasks for a standalone source evaluation")
+            sub.add_argument("--inference-seed", type=int, help="SGLang server seed for a standalone source evaluation")
             sub.add_argument("--resume-dir", help="Continue an interrupted standalone AppWorld evaluation")
             sub.add_argument("--split", choices=("dev", "test", "official_dev", "test_normal", "test_challenge"), required=True)
         else:

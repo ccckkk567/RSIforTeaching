@@ -88,6 +88,8 @@ R0 教师取 v000。Ours 只在已进入下一轮或本轮进入 test/done 后�
 
 ### 独立评测
 
+用 `evaluate --source-run ... --source-round 6 --split test --eval-concurrency 8 --inference-seed 43` 可单独指定评测并发和 SGLang 服务种子。两者随评测配置保存，续评时须保持一致。训练 seed 不变。跨并发汇总时分别标注设置，报告单次结果和重复评测的均值、样本标准差。
+
 来源模式须同时传 `--source-run` 和 `--source-round`，支持 R0，不能同时传 `--config`、`--checkpoint` 或 `--student`。沿用来源保存的任务、预算、学生和评分配置。精简 `--local` 仅允许 `inference` 下的 python、tp、startup_timeout、bind_host、readiness 及 `student` 下的 api_url_env、api_key_env。结果在 `$RUN/standalone/round_NNN/<split>/<eval_id>/`。
 
 手动评测用 `evaluate --config ... --checkpoint ... --split dev`，可用 `--student` 选尺寸。结果在对应 base 路径下的 `standalone/external/<split>/<eval_id>/`。无需已有 Base Run，不为其创建状态，来源方法和轮次留空。两种模式均以 base 执行，无 Teacher，独立保存配置、状态、Attempt、轨迹和指标。父 Run 的 Dev、Memory 和反馈保持不变。

@@ -139,6 +139,15 @@ class ExperimentV1Test(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cfg["inference"]["tp"], 1)
             self.assertEqual(cfg["method"], "base")
             self.assertEqual(cfg["standalone"]["source_method"], "ours")
+            args.eval_concurrency, args.inference_seed = 8, 43
+            repeated = evaluation_config(args)
+            self.assertEqual(repeated["evaluation"]["concurrency"], 8)
+            self.assertEqual(repeated["inference"]["extra_args"][-2:], ["--random-seed", "43"])
+            self.assertEqual(repeated["seed"], cfg["seed"])
+            args.eval_concurrency = 0
+            with self.assertRaises(ValueError):
+                evaluation_config(args)
+            args.eval_concurrency = args.inference_seed = None
             self.assertEqual(cfg["student"]["model_path"], str(hf))
             child = evaluation_root(cfg, args.split, None)
             self.assertEqual(child.parent, root / "standalone/round_001/official_dev")
