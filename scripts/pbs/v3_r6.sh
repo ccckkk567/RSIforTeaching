@@ -20,6 +20,9 @@ if [[ $1 == submit ]] && awk '$4 ~ /^(rsi-?|v3)(c[1-6]|b(08|4)|[oes](08|4)[rt][3
 fi
 if [[ $1 == submit ]]; then
     install -m 700 scripts/pbs/v3.sh "$WORK/scripts/v3.sh"
+elif awk '$4 ~ /^rsi-s(08|4)[rt][36]$/ {found=1} END {exit !found}' <<< "$queue"; then
+    echo "Existing Static jobs. Inspect qstat and jobs.log before resubmitting." >&2
+    exit 1
 fi
 "$CONTROL/bin/python" -u - "$@" <<'PY'
 import os
@@ -47,8 +50,8 @@ def cfg(size, method):
 
 # Walltimes are HH:MM per three-round block, except Base and individual Test Normal jobs.
 sizes = {
-    "0.8B": ("08", 90, "01:00", "03:00", "01:35", "00:40"),
-    "4B":   ("4", 120, "01:00", "03:30", "01:50", "00:40"),
+    "0.8B": ("08", 90, dict(ours="03:00", expert_sft="01:35", static_teaching="02:15")),
+    "4B":   ("4", 120, dict(ours="03:30", expert_sft="01:50", static_teaching="02:40")),
 }
 
 def submit(name, wall, variables, *, mem=None, deps=()):
@@ -71,10 +74,41 @@ def submit(name, wall, variables, *, mem=None, deps=()):
         print(line, file=stream)
     return job
 
+def train_and_test(method, code, first_parents, collection=None):
+    for size, (tag, mem, walls) in sizes.items():
+        previous = first_parents[size]
+        for end in (3, 6):
+            parents = [previous]
+            if collection:
+                parents.extend(collection.get(i) for i in range(end-2, end+1))
+            common = f"SIZE={size},METHOD={method},ROUND={end}"
+            previous = submit(f"{code}{tag}r{end}", walls[method], f"V3_ACTION=run,{common}", mem=mem, deps=parents)
+            submit(f"{code}{tag}t{end}", "00:40",
+                   f"V3_ACTION=evaluate,{common},SPLIT=test,INFERENCE_SEED=42",
+                   mem=90, deps=[previous])
+
 if sys.argv[1] == "static":
-    from scripts.pbs.static_r1 import submit_static
     payload = Path("scripts/pbs/v3.sh").resolve()
-    submit_static(submit, sys.argv[2:])
+    parents = {}
+    for size, job in zip(sizes, sys.argv[2:], strict=True):
+        root = run_dir(cfg(size, "static_teaching"))
+        if root.exists() and any(root.iterdir()):
+            raise SystemExit(f"Existing Static Run at {root}. Inspect before submitting.")
+        number = job.removesuffix(".gadi-pbs")
+        if not number.isdecimal():
+            raise SystemExit(f"Invalid Ours job ID: {job}")
+        info = subprocess.check_output(["qstat", "-xf", number], text=True)
+        fields = dict(line.split(" = ", 1) for line in map(str.strip, info.splitlines()) if " = " in line)
+        if (fields.get("Job_Name") != f"rsi-o{sizes[size][0]}r3"
+                or fields.get("Job_Owner", "").split("@")[0] != os.environ["USER"]):
+            raise SystemExit(f"Check Ours R1-R3 parent {job} for {size}")
+        if fields["job_state"] in ("H", "Q", "R"):
+            parents[size] = number + ".gadi-pbs"
+        elif fields["job_state"] == "F" and fields.get("Exit_status") == "0":
+            parents[size] = None
+        else:
+            raise SystemExit(f"Ours job {job} is not active or successful. Check qstat -xf {job}")
+    train_and_test("static_teaching", "s", parents)
     sys.exit(0)
 
 bases = {}
@@ -102,22 +136,11 @@ for n in range(1, 7):
 
 collection = {n: submit(f"c{n}", "00:20", f"V3_ACTION=collect,ROUND={n}") for n in pending}
 base_ids = {}
-for size, (tag, mem, wall, *_rest) in sizes.items():
+for size, (tag, _, _) in sizes.items():
     base_ids[size] = None if bases.get(size) else submit(
-        f"b{tag}", wall, f"V3_ACTION=run,SIZE={size},METHOD=base", mem=90)
+        f"b{tag}", "01:00", f"V3_ACTION=run,SIZE={size},METHOD=base", mem=90)
 
-for method, code in (("ours", "o"), ("expert_sft", "e")):
-    for size, (tag, mem, _, ours, sft, test) in sizes.items():
-        previous = base_ids[size]
-        for end in (3, 6):
-            parents = [previous]
-            if method == "expert_sft":
-                parents.extend(collection.get(i) for i in range(end-2, end+1))
-            common = f"SIZE={size},METHOD={method},ROUND={end}"
-            previous = submit(f"{code}{tag}r{end}", ours if method == "ours" else sft,
-                              f"V3_ACTION=run,{common}", mem=mem, deps=parents)
-            submit(f"{code}{tag}t{end}", test,
-                   f"V3_ACTION=evaluate,{common},SPLIT=test,INFERENCE_SEED=42",
-                   mem=90, deps=[previous])
+train_and_test("ours", "o", base_ids)
+train_and_test("expert_sft", "e", base_ids, collection)
 PY
 qstat -u "$USER"
