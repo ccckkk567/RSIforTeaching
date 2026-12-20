@@ -44,6 +44,14 @@ bash scripts/pbs/v3_r6.sh parallel "$STATIC08_R3:$BASE08" "$STATIC4_R3:$BASE4"
 
 Static R3 Test Normal 和 R4–6 都等 Static R1–3 成功，R6 Test Normal 等 Static R4–6 成功。两个尺寸各提交 4 份作业。0.8B 每段训练申请 135 分钟，4B 每段 160 分钟。每份评测申请 40 分钟，推理 seed 42。若已有 Static 作业或非空 Run，先检查原批次，避免重复提交。
 
+### V3 五条中断实验线恢复至 R6
+
+仅适用 0.8B Ours R3 feedback、4B Expert R6 train、4B Ours 和两条 Static R4 train。0.8B Expert 已完成，不参与恢复。在登录节点的仓库根目录运行以下入口。
+
+- `bash scripts/pbs/v3_r6.sh check-resume` 只读列出已发布轮次、Megatron 迭代号、未发布的候选文件和诊断进度。出现 BLOCKED 时先人工确认，勿改 tracker。
+- 确认归档完成、配额正常且候选仅为本次失败保存的文件后，`bash scripts/pbs/v3_r6.sh isolate` 将这些文件移至对应 Run 的 `checkpoints/stream/interrupted-RNN`。不删除文件，不释放容量。重新执行检查确认候选数量为零。
+- `bash scripts/pbs/v3_r6.sh resume` 提交 6 份训练或反馈和 6 份 Test Normal。0.8B Ours R3 成功后放行 R3 测试和 R4–6 训练。每份 R6 测试等待对应训练成功。续跑保留原目录和原 Azure 请求策略。若中途提交失败，先看 qstat 和 jobs.log，勿整批重提。
+
 ## 每次连接前
 
 1. 只使用 NCI 许可的账号和连接方式。每次 SSH、SCP、重连前实测公网出口。检测超时、结果冲突、非 AU 或无法确认 SSH 与检测走同一路径时停止。浏览器能打开网页、代理节点名和上次检测均不能代替本次检查。

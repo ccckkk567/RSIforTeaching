@@ -2,19 +2,21 @@
 # Separate initial and Static launches through R6.
 set -eo pipefail
 umask 077
-[[ -z ${PBS_JOBID:-} && ( ${1:-} == submit && $# == 1 || ${1:-} =~ ^(static|parallel)$ && $# == 3 ) ]] || {
-    echo 'Usage: bash scripts/pbs/v3_r6.sh submit | static BASE08 BASE4 | parallel STATIC08:BASE08 STATIC4:BASE4' >&2
+[[ -z ${PBS_JOBID:-} && ( ${1:-} =~ ^(submit|check-resume|isolate|resume)$ && $# == 1 || ${1:-} =~ ^(static|parallel)$ && $# == 3 ) ]] || {
+    echo 'Usage: bash scripts/pbs/v3_r6.sh submit | static BASE08 BASE4 | parallel STATIC08:BASE08 STATIC4:BASE4 | check-resume | isolate | resume' >&2
     exit 2
 }
 source /scratch/wd09/sy3812/accept/scripts/runtime.sh
 cd "$REPO"
 module load "$PYTHON_MODULE"
 export PYTHONPATH="$REPO/src" PYTHONDONTWRITEBYTECODE=1 TMPDIR="$WORK/tmp"
-exec 8>"$WORK/logs/v3-r6-$1.lock"
-flock -n 8 || exit 1
+if [[ $1 != check-resume ]]; then
+    exec 8>>"$WORK/logs/v3-r6-submit.lock"
+    flock -n 8 || exit 1
+fi
 queue=$(qstat -u "$USER")
 echo "$queue"
-if [[ $1 == submit ]] && awk '$4 ~ /^(rsi-?|v3)(c[1-6]|b(08|4)|[oes](08|4)[rt][36])$/ {found=1} END {exit !found}' <<< "$queue"; then
+if [[ $1 =~ ^(submit|isolate|resume)$ ]] && awk '$4 ~ /^(rsi-?|v3)(c[1-6]|b(08|4)|[oes](08|4)[rt][36])$/ {found=1} END {exit !found}' <<< "$queue"; then
     echo "Existing RSI jobs. Inspect qstat and jobs.log before resubmitting." >&2
     exit 1
 fi
@@ -40,10 +42,11 @@ work = Path(os.environ["WORK"])
 logs = work / "logs"
 payload = work / "scripts/v3.sh"
 bridge = work / "azure_bridge"
-print("Worker", live_instance(bridge).name)
-beat = read(bridge / "worker.json")
-if (beat.get("concurrency"), beat.get("per_job")) != (8, 4):
-    print("Worker limits unknown or different from 8/4. Azure stages may take longer.")
+if sys.argv[1] not in ("check-resume", "isolate"):
+    print("Worker", live_instance(bridge).name)
+    beat = read(bridge / "worker.json")
+    if (beat.get("concurrency"), beat.get("per_job")) != (8, 4):
+        print("Worker limits unknown or different from 8/4. Azure stages may take longer.")
 
 def cfg(size, method):
     return load_config("configs/experiments/appworld-v3.yaml", method, "configs/local/appworld.yaml",
@@ -74,6 +77,12 @@ def submit(name, wall, variables, *, mem=None, deps=()):
     with (logs / "jobs.log").open("a") as stream:
         print(line, file=stream)
     return job
+
+if sys.argv[1] in ("check-resume", "isolate", "resume"):
+    from scripts.pbs.resume_r6 import recover
+    payload = Path("scripts/pbs/v3.sh").resolve()
+    recover(sys.argv[1], work, cfg, submit)
+    sys.exit(0)
 
 def train_and_test(method, code, first_parents, collection=None):
     for size, (tag, mem, walls) in sizes.items():
