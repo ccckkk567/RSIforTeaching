@@ -45,12 +45,17 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
     if config.get("condition") is None:
         config.pop("condition", None)
     if is_v2(config):
-        if (config["benchmark"]["version"] != "0.1.3.post1" or not config["evaluation"]["independent_dev"]
+        v3 = config["protocol"] == "appworld_v3"
+        if v3 and (config["benchmark"]["data"]["counts"] != dict(train=90, dev=57, test=168, test_challenge=417)
+                   or config["benchmark"]["data"]["sources"]["dev"] != "official_dev"
+                   or config["benchmark"]["splits"].get("official_dev")):
+            raise ValueError("V3 requires official Train90 and Dev57 as feedback only")
+        if (config["benchmark"]["version"] != "0.1.3.post1" or config["evaluation"]["independent_dev"] == v3
                 or config["student"].get("preserve_history_cot") or not config["student"].get("enable_thinking")
                 or config["rounds"] != 9 or config["teaching"]["round_shuffle_seed"] != 42
-                or config["learning"]["batch"] != 24 or not config["evaluation"]["run_test"]
-                or config["evaluation"]["official_dev_rounds"] != [0, 3, 6, 9]):
-            raise ValueError("Incompatible AppWorld v2 schedule or student history")
+                or config["learning"]["batch"] != (30 if v3 else 24) or not config["evaluation"]["run_test"]
+                or config["evaluation"]["official_dev_rounds"] != ([] if v3 else [0, 3, 6, 9])):
+            raise ValueError("Incompatible AppWorld schedule or student history")
         if config["benchmark"]["runner"] != "appworld" or config["benchmark"]["name"] != "appworld":
             raise ValueError("appworld_v2 requires AppWorld")
         if (config["teacher"]["expert_format"] != "json_schema" or config["teacher"]["task_reasoning"] != "explicit"
@@ -109,7 +114,8 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
 
 
 def is_v2(config):
-    return config.get("protocol") == "appworld_v2"
+    """V2 and V3 share the frozen-per-round teaching and B1 engine."""
+    return config.get("protocol") in ("appworld_v2", "appworld_v3")
 
 
 def comparable_config(config):

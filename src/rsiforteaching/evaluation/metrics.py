@@ -3,6 +3,7 @@ from pathlib import Path
 
 import yaml
 
+from rsiforteaching.config import is_v2
 from rsiforteaching.state import read, rows
 from rsiforteaching.workflows.sources import record_teacher_version, round_finished, student_at, teacher_at
 
@@ -120,7 +121,7 @@ def evaluation(reports, checkpoint, *, benchmark=None, split=None):
                 return result
     if benchmark and benchmark.get("runner") == "appworld":
         result.update(appworld_scores(reports, appworld_tasks(benchmark, split)))
-        result["data_source"] = {"dev": "train_feedback", "test": "test_normal"}.get(split, split)
+        result["data_source"] = sources.get(split, {"dev": "train_feedback", "test": "test_normal"}.get(split, split))
         if split in ("test", "test_normal", "test_challenge"):
             return result
     result["tasks"] = [{"task": r["task"], "status": r["status"], "result": str(Path(r["directory"]) / "result.json")}
@@ -192,7 +193,7 @@ def summarize(root, config=None):
     identity = {}
     if config is None and (root / "config.yaml").is_file():
         config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf8"))
-    v2 = config and config.get("protocol") == "appworld_v2" and "standalone" not in config
+    v2 = config and is_v2(config) and "standalone" not in config
     if config and "standalone" not in config:
         identity = dict(run_id=root.relative_to(config["output_root"]).as_posix(), experiment=config["name"],
                         benchmark=config["benchmark"]["name"], student=config["student"]["variant"],

@@ -3,6 +3,7 @@ import json
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from rsiforteaching.config import is_v2
 from rsiforteaching.evaluation.v2 import behavior, expected_splits
 from rsiforteaching.state import read
 
@@ -155,21 +156,21 @@ def decorate(summary, run, rounds, evaluations):
 
 
 def aggregate(tables, consumers):
-    runs = {x["run_id"]: x for x in tables["runs"] if x.get("protocol") == "appworld_v2"}
+    runs = {x["run_id"]: x for x in tables["runs"] if is_v2(x)}
     points = [x for x in tables["evaluations"] if x["kind"] == "workflow" and x["run_id"] in runs]
     actual = {x["origin_metrics_path"]: x["total"] for x in points}
     main, groups = [], defaultdict(dict)
     for p in points:
         r = runs[p["run_id"]]
-        if (p["split"] == "test" and r["experiment"] == "main" and not r["condition"] and r["complete"]
+        if (p["split"] == "test" and r["experiment"] == ("v3" if r["protocol"] == "appworld_v3" else "main") and not r["condition"] and r["complete"]
                 and p["source_round"] == r["final_round"]):
             main.append({k: v for k, v in p.items() if k not in ("behavior", "paired")})
-            groups[r["student"], r["seed"]][r["method"]] = p
+            groups[r["protocol"], r["student"], r["seed"]][r["method"]] = p
     contrasts = []
-    for (student, seed), methods in groups.items():
+    for (protocol, student, seed), methods in groups.items():
         for left, right in (("ours", "static_teaching"), ("static_teaching", "expert_sft"), ("ours", "expert_sft")):
             if left in methods and right in methods:
-                contrasts.append(dict(student=student, seed=seed, left=left, right=right,
+                contrasts.append(dict(protocol=protocol, student=student, seed=seed, left=left, right=right,
                                       comparison=paired(methods[left], methods[right])))
     rounds = [x for x in tables["rounds"] if x["run_id"] in runs and x["round"]]
     collected = {(x["cost_source"], x["round"]): x["teaching_total"] for x in rounds if x.get("cost_source")}

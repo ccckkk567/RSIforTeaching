@@ -5,6 +5,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from rsiforteaching.config import is_v2
 from rsiforteaching.attempts import current_attempt, utc_now
 from rsiforteaching.data.records import Response
 from rsiforteaching.integrations.teacher_provider import generate
@@ -122,7 +123,7 @@ class Teacher:
             if purpose == "expert" and self.explicit and not reply.issue:
                 try:
                     if options.get("text_format") is not None:
-                        if self.config.get("protocol") == "appworld_v2":
+                        if is_v2(self.config):
                             from rsiforteaching.teacher.appworld_v2 import check_action, decode
                             raw = decode(reply, "expert_action")
                             check_action(raw["explanation"], raw["content"])
@@ -145,7 +146,7 @@ class Teacher:
 
     async def expert(self, request):
         messages = request.messages
-        if self.config.get("protocol") == "appworld_v2":
+        if is_v2(self.config):
             from rsiforteaching.teacher.appworld_v2 import prompt
             from rsiforteaching.teacher.v2_formats import FORMATS
             messages = deepcopy(messages)

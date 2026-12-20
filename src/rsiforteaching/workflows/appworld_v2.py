@@ -372,7 +372,7 @@ async def learn(root, cfg, n):
         return pairs
 
     previous, current = feedback(n-1), feedback(n)
-    if set(previous) != set(current) or len(current) != 18:
+    if set(previous) != set(current) or len(current) != cfg["benchmark"]["data"]["counts"]["dev"]:
         raise ValueError(f"Unpaired feedback R{n}")
     capacity = asyncio.Semaphore(cfg["learning"]["reflection_concurrency"])
     mapping = {}

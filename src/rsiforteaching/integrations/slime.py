@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from rsiforteaching.attempts import current_attempt
-from rsiforteaching.config import required, student_environment
+from rsiforteaching.config import is_v2, required, student_environment
 from rsiforteaching.state import read, rows, write
 from rsiforteaching.student.harness import require_training_thinking
 
@@ -39,9 +39,9 @@ def training_command(config, dataset, directory, interval, start=0, end=None):
                 "--no-save-optim", "--use-stateless-adam", "--override-opt-param-scheduler",
                 "--override-opt_param-scheduler", "--lr-warmup-fraction"} for a in train["extra_args"]):
             raise ValueError("B1 needs ordered samples and a stateful optimizer")
-        warmup = train.get("lr_warmup_iters", 3) if config.get("protocol") == "appworld_v2" else 3
+        warmup = train.get("lr_warmup_iters", 3) if is_v2(config) else 3
         cmd.extend(["--num-rollout", str(end), "--lr-warmup-iters", str(warmup),
-                    "--lr-decay-iters", str(405 if config.get("protocol") == "appworld_v2" else dataset["samples"] // batch)])
+                    "--lr-decay-iters", str(405 if is_v2(config) else dataset["samples"] // batch)])
         if start:
             cmd.append("--use-checkpoint-opt_param-scheduler")
     if start:
@@ -118,7 +118,7 @@ def epoch_results(directory, samples, batch, last, epochs=2):
 async def train_student(root, config, dataset, n, resume=False):
     require_training_thinking(config["student"])
     require_training_thinking(dataset)
-    if config.get("protocol") == "appworld_v2":
+    if is_v2(config):
         from rsiforteaching.integrations.b1 import segment
         return await segment(root, config, dataset, n)
     if not dataset["samples"]:

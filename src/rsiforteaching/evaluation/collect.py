@@ -10,7 +10,7 @@ from pathlib import Path
 import yaml
 
 from rsiforteaching.evaluation import v2_results
-from rsiforteaching.config import check_ancestors, run_dir
+from rsiforteaching.config import is_v2, check_ancestors, run_dir
 from rsiforteaching.evaluation.metrics import COST_KEYS, USAGE_FIELDS, saved_score, summarize, teacher_costs
 from rsiforteaching.state import read, write
 from rsiforteaching.workflows.sources import workflow_config
@@ -117,7 +117,7 @@ def workflow_rows(root, config):
                            iteration=training.get("iteration"), training_seconds=training.get("seconds")))
     costs = cost_rows(summary["teacher_costs"], root, [run_id])
     run = run_row(root, config, summary)
-    if config.get("protocol") == "appworld_v2":
+    if is_v2(config):
         v2_results.decorate(summary, run, rounds, evaluations)
     return dict(runs=[run], rounds=rounds, evaluations=evaluations, costs=costs)
 
@@ -158,7 +158,7 @@ def standalone_row(base, owner, parent, child):
             raise ValueError("Invalid standalone source")
         identity = owner
     row = evaluation_row(identity.relative_to(base).as_posix(), path, split, method, n, eval_id, meta["checkpoint"])
-    if config.get("protocol") == "appworld_v2":
+    if is_v2(config):
         stats = read(path)
         row.update({key: v2_results.encoded(stats.get(key)) for key in v2_results.POINT})
         row["passed"] = stats["statuses"].get("passed", 0)
@@ -225,9 +225,9 @@ def collect(root, out=None):
     allocation_times(tables["runs"])
     output.mkdir(parents=True, exist_ok=True)
     v2 = (any(row.get("origin_metrics_path") for row in tables["evaluations"])
-          or any(row.get("protocol") == "appworld_v2" for row in tables["runs"])
+          or any(is_v2(row) for row in tables["runs"])
           or any((p / "config.yaml").is_file() and
-                 yaml.safe_load((p / "config.yaml").read_text(encoding="utf8")).get("protocol") == "appworld_v2"
+                 is_v2(yaml.safe_load((p / "config.yaml").read_text(encoding="utf8")))
                  for p in consumers))
     columns = COLUMNS.copy()
     if v2:

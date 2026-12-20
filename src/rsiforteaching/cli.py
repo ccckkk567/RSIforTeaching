@@ -9,7 +9,7 @@ from uuid import uuid4
 import yaml
 
 from rsiforteaching.attempts import attempt
-from rsiforteaching.config import comparable_config, check_ancestors, load_config, merge, run_dir
+from rsiforteaching.config import is_v2, comparable_config, check_ancestors, load_config, merge, run_dir
 from rsiforteaching.data.expert import collect_expert, expert_root
 from rsiforteaching.evaluation.collect import collect, workflow_summary
 from rsiforteaching.evaluation.metrics import saved_score
@@ -152,7 +152,7 @@ async def dispatch(args):
     if getattr(args, "skip_r0", False):
         config["evaluation"]["skip_r0"] = True
     if args.shared_r0:
-        if config["method"] == "base" or not config["evaluation"].get("independent_dev"):
+        if config["method"] == "base" or not (is_v2(config) or config["evaluation"].get("independent_dev")):
             raise ValueError("--shared-r0 requires a dual-evaluation training Run")
         config["evaluation"]["shared_r0_run"] = str(Path(args.shared_r0).resolve())
     if args.expert_root:
@@ -189,7 +189,7 @@ async def dispatch(args):
     resume_training = args.resume_training
     if recover and state["stage"] == "train":
         directory = root / "checkpoints" / f"round_{state['round']:03}"
-        if config.get("protocol") == "appworld_v2":
+        if is_v2(config):
             directory = root / "checkpoints/stream"
         # train_student checks the matching iteration and dataset cursor before launching Slime.
         resume_training = (directory / "megatron/latest_checkpointed_iteration.txt").is_file()

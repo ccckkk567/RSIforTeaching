@@ -2,6 +2,7 @@
 import asyncio
 import re
 
+from rsiforteaching.config import is_v2
 from rsiforteaching.data.dataset import supervised_messages
 from rsiforteaching.student.harness import build_request, token_length, visible_output
 
@@ -50,7 +51,7 @@ async def run_rollout(history, config, checkpoint, phase, choose, worker, record
                 if size + request.generation["max_tokens"] > student["context_length"]:
                     stop = "context_limit"
                     break
-                budget_args = (i, limits["max_steps"]) if teaching and config.get("protocol") == "appworld_v2" else ()
+                budget_args = (i, limits["max_steps"]) if teaching and is_v2(config) else ()
                 selection = await choose(request, *budget_args)
                 answer = selection.accepted
                 if not selection.issue:
@@ -90,7 +91,7 @@ async def run_rollout(history, config, checkpoint, phase, choose, worker, record
             pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
         raise
-    v2 = config.get("protocol") == "appworld_v2"
+    v2 = is_v2(config)
     score = await worker("evaluate", **({"counts": True} if v2 else {}))
     return dict(stop=stop, detail=detail, completed=completed, success=score["success"],
                 **({"assertion_counts": score["assertion_counts"]} if v2 else {}))

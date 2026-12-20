@@ -13,6 +13,8 @@ from rsiforteaching.state import read, rows, update, write
 
 def expert_root(config):
     base = Path(config["output_root"]) / "_expert" / config["benchmark"]["name"]
+    if config.get("protocol") == "appworld_v3":
+        base = base.with_name("appworld_v3")
     fmt = config["teacher"].get("expert_format")
     if fmt is not None:
         if fmt != "json_schema":
@@ -40,8 +42,20 @@ async def collect_expert(config, n, runner):
         raise ValueError("Expert collection requires a valid round and the 4B reference tokenizer")
     bind_v2_inputs(config, expert=True)
     root = expert_root(config) / f"round_{n:03}"
-    root.mkdir(parents=True, exist_ok=True)
     order = ordered_tasks(config, n)
+    if config.get("protocol") == "appworld_v3" and n <= 6:
+        origin = read(root / "reuse.json")
+        ids = origin["results"]
+        if (origin["protocol"] != "appworld_v2" or origin["round"] != n or len(ids) != 24
+                or len(set(ids)) != 24 or not all(uid.isalnum() for uid in ids)):
+            raise ValueError(f"Invalid V3 reuse manifest: {root}")
+        for uid in ids:
+            folder = root / "rollouts" / uid
+            r = read(folder / "result.json")
+            if (r["id"] != uid or r["task"] not in order or r["round"] != n or r["phase"] != "teaching"
+                    or Path(r["directory"]) != folder or not (folder / "trajectory.jsonl").is_file()):
+                raise ValueError(f"Missing or changed V3 reused rollout: {folder}")
+    root.mkdir(parents=True, exist_ok=True)
     spec = root / "config.yaml"
     if spec.exists():
         saved = yaml.safe_load(spec.read_text(encoding="utf8"))

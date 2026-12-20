@@ -1,0 +1,74 @@
+includes:
+  - defaults.yaml
+  - ../models/qwen3.5-4B.yaml
+  - ../benchmarks/appworld.yaml
+  - ../training/full-sft.yaml
+  - ../teachers/azure-gpt.yaml
+protocol: appworld_v3
+name: v3
+assets: ../../harnesses/appworld
+output_root: ../../outputs/appworld-v3
+method: ours
+seed: 42
+rounds: 9
+student:
+  enable_thinking: true
+  preserve_history_cot: false
+  context_length: 65536
+  generation: {max_tokens: 8192, temperature: 0.6, top_p: 0.95, top_k: 20, presence_penalty: 0}
+teacher:
+  v2_root: harnesses/appworld/teacher/v2
+  expert_format: json_schema
+  prompt_cache: explicit
+  sampling: {max_tokens: 16384, temperature: null, top_p: null}
+  stages:
+    expert: {effort: medium, max_tokens: 16384}
+    post: {effort: medium, max_tokens: 16384}
+    teaching_diagnosis: {effort: low, max_tokens: 8192}
+    learning_diagnosis: {effort: medium, max_tokens: 8192}
+    teaching_cohort: {effort: high, max_tokens: 16384}
+    learning_cohort: {effort: high, max_tokens: 16384}
+    evolution: {effort: high, max_tokens: 32768}
+training:
+  mode: b1
+  pool: round
+  epochs: 1
+  batch: 16
+  micro_batch_size: 1
+  sequence_length: 65536
+  bf16: true
+  optimizer: adam
+  lr: 5.0e-6
+  min_lr: 1.0e-6
+  lr_decay_style: constant
+  lr_warmup_fraction: null
+  lr_warmup_iters: 3
+  weight_decay: 0.1
+  adam_beta1: 0.9
+  adam_beta2: 0.98
+  clip_grad: 1.0
+  save_interval: round
+interaction: {format_corrections: 0, tool_output_chars: 6000}
+teaching: {max_steps: 30, concurrency: 4, timeout_sec: 3600, command_timeout_sec: 60, round_shuffle_seed: 42}
+evaluation:
+  max_steps: 30
+  concurrency: 16
+  timeout_sec: 3600
+  command_timeout_sec: 60
+  independent_dev: false
+  official_dev_rounds: []
+  run_test: true
+learning:
+  batch: 30
+  reflection_concurrency: 4
+  skills_budget: {teaching: 4000, reflection: 2000, evolution: 2000}
+benchmark:
+  data:
+    counts: {train: 90, dev: 57, test: 168, test_challenge: 417}
+    sources: {train: train_teaching, dev: official_dev, test: test_normal}
+  splits:
+    train: "$APPWORLD_ROOT/splits/v3/train.txt"
+    dev: "$APPWORLD_ROOT/splits/official_dev.txt"
+    official_dev: null
+    test: "$APPWORLD_ROOT/splits/test_normal.txt"
+    test_challenge: "$APPWORLD_ROOT/data/datasets/test_challenge.txt"

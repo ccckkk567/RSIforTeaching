@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 import json
 
+from rsiforteaching.config import is_v2
 from rsiforteaching.data.expert import expert_data
 from rsiforteaching.data.records import Response
 from rsiforteaching.data.trajectory import steps
@@ -52,7 +53,7 @@ def export_sft_dataset(root, config, n, length=token_length):
         selected = [r for r in indexed.values() if r["round"] == n or pool == "cumulative" and r["round"] < n]
     else:
         raise ValueError(f"Unknown demonstration pool {pool}")
-    v2 = config.get("protocol") == "appworld_v2"
+    v2 = is_v2(config)
     if v2:
         selected.sort(key=lambda r: r["task"])
     path = directory / "train.jsonl"
