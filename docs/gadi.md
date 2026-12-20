@@ -28,13 +28,19 @@ SIZE 取 `0.8B` 或 `4B`。METHOD 取 `base`、`expert_sft`、`static_teaching` 
 
 ### 独立训练 Static R1–R6
 
-在 Gadi 登录节点执行下列命令。两个参数依次为 0.8B、4B 的 Ours R1–3 作业号。保留现有 Azure Worker，无需另开 tmux。
+在 Gadi 登录节点首次提交 Static 时，依次传入 0.8B、4B 的 Base 作业号。保留现有 Azure Worker，无需另开 tmux。
 
 ```bash
-bash scripts/pbs/v3_r6.sh static "$OURS08_R3" "$OURS4_R3"
+bash scripts/pbs/v3_r6.sh static "$BASE08" "$BASE4"
 ```
 
-每个尺寸的 Static R1–3 等对应的 Ours R1–3 成功。若 PBS 历史已确认该作业正常退出，则直接排队。Static 共享同尺寸 Base R0，从初始学生权重开始独立采集 R1 教学轨迹并训练，教师固定为 v000。Ours 只作为调度依赖。
+Static 和 Ours 可在对应尺寸 Base 成功后并行。若 PBS 历史已确认 Base 正常退出，则直接排队。Static 共享同尺寸 Base R0，从初始学生权重开始独立采集 R1 教学轨迹并训练，教师固定为 v000。
+
+对已提交且仍依赖 Ours 的 Static R1–3，使用以下命令将上游改为已成功完成且仍在 PBS 历史中的对应 Base。每组参数依次为 Static R1–3 和 Base 作业号。仅修改这两份作业的 afterok，执行后用 qstat 核对各下游依赖。
+
+```bash
+bash scripts/pbs/v3_r6.sh parallel "$STATIC08_R3:$BASE08" "$STATIC4_R3:$BASE4"
+```
 
 Static R3 Test Normal 和 R4–6 都等 Static R1–3 成功，R6 Test Normal 等 Static R4–6 成功。两个尺寸各提交 4 份作业。0.8B 每段训练申请 135 分钟，4B 每段 160 分钟。每份评测申请 40 分钟，推理 seed 42。若已有 Static 作业或非空 Run，先检查原批次，避免重复提交。
 

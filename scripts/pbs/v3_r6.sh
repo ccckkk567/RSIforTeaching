@@ -2,8 +2,8 @@
 # Separate initial and Static launches through R6.
 set -eo pipefail
 umask 077
-[[ -z ${PBS_JOBID:-} && ( ${1:-} == submit && $# == 1 || ${1:-} == static && $# == 3 ) ]] || {
-    echo 'Usage: bash scripts/pbs/v3_r6.sh submit | static OURS08_R3 OURS4_R3' >&2
+[[ -z ${PBS_JOBID:-} && ( ${1:-} == submit && $# == 1 || ${1:-} =~ ^(static|parallel)$ && $# == 3 ) ]] || {
+    echo 'Usage: bash scripts/pbs/v3_r6.sh submit | static BASE08 BASE4 | parallel STATIC08:BASE08 STATIC4:BASE4' >&2
     exit 2
 }
 source /scratch/wd09/sy3812/accept/scripts/runtime.sh
@@ -20,12 +20,13 @@ if [[ $1 == submit ]] && awk '$4 ~ /^(rsi-?|v3)(c[1-6]|b(08|4)|[oes](08|4)[rt][3
 fi
 if [[ $1 == submit ]]; then
     install -m 700 scripts/pbs/v3.sh "$WORK/scripts/v3.sh"
-elif awk '$4 ~ /^rsi-s(08|4)[rt][36]$/ {found=1} END {exit !found}' <<< "$queue"; then
+elif [[ $1 == static ]] && awk '$4 ~ /^rsi-s(08|4)[rt][36]$/ {found=1} END {exit !found}' <<< "$queue"; then
     echo "Existing Static jobs. Inspect qstat and jobs.log before resubmitting." >&2
     exit 1
 fi
 "$CONTROL/bin/python" -u - "$@" <<'PY'
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -87,6 +88,45 @@ def train_and_test(method, code, first_parents, collection=None):
                    f"V3_ACTION=evaluate,{common},SPLIT=test,INFERENCE_SEED=42",
                    mem=90, deps=[previous])
 
+def inspect_job(job, name):
+    number = job.removesuffix(".gadi-pbs")
+    if not number.isdecimal():
+        raise SystemExit(f"Invalid PBS job ID: {job}")
+    info = subprocess.check_output(["qstat", "-xf", number], text=True)
+    info = re.sub(r"\n\t+", "", info)
+    fields = dict(line.split(" = ", 1) for line in map(str.strip, info.splitlines()) if " = " in line)
+    if fields.get("Job_Name") != name or fields.get("Job_Owner", "").split("@")[0] != os.environ["USER"]:
+        raise SystemExit(f"Expected your {name} job, got {job}")
+    return fields
+
+if sys.argv[1] == "parallel":
+    changes = []
+    for size, pair in zip(sizes, sys.argv[2:], strict=True):
+        tag = sizes[size][0]
+        job, base = pair.split(":")
+        fields = inspect_job(job, f"rsi-s{tag}r3")
+        if fields["job_state"] not in ("H", "Q"):
+            print(job, fields["job_state"], "skipped")
+            continue
+        deps = [d for d in fields.get("depend", "").split(",") if d.startswith("afterok:")]
+        if not deps:
+            print(job, "no afterok parent, skipped")
+            continue
+        if len(deps) != 1 or deps[0].count(":") != 1:
+            raise SystemExit(f"Unexpected dependencies on {job}: {deps}")
+        old = deps[0].split(":")[1].split("@")[0]
+        inspect_job(old, f"rsi-o{tag}r3")
+        result = inspect_job(base, f"rsi-b{tag}")
+        state = run_dir(cfg(size, "base")) / "state.json"
+        if (result["job_state"] != "F" or result.get("Exit_status") != "0"
+                or read(state)["stage"] != "done"):
+            raise SystemExit(f"Base {base} not complete")
+        changes.append((job, old, base))
+    for job, old, base in changes:
+        print(f"{job}: replace afterok {old} with completed Base {base}")
+        subprocess.run(["qalter", "-W", f"depend=afterok:{base}", job], check=True)
+    sys.exit(0)
+
 if sys.argv[1] == "static":
     payload = Path("scripts/pbs/v3.sh").resolve()
     parents = {}
@@ -94,20 +134,13 @@ if sys.argv[1] == "static":
         root = run_dir(cfg(size, "static_teaching"))
         if root.exists() and any(root.iterdir()):
             raise SystemExit(f"Existing Static Run at {root}. Inspect before submitting.")
-        number = job.removesuffix(".gadi-pbs")
-        if not number.isdecimal():
-            raise SystemExit(f"Invalid Ours job ID: {job}")
-        info = subprocess.check_output(["qstat", "-xf", number], text=True)
-        fields = dict(line.split(" = ", 1) for line in map(str.strip, info.splitlines()) if " = " in line)
-        if (fields.get("Job_Name") != f"rsi-o{sizes[size][0]}r3"
-                or fields.get("Job_Owner", "").split("@")[0] != os.environ["USER"]):
-            raise SystemExit(f"Check Ours R1-R3 parent {job} for {size}")
+        fields = inspect_job(job, f"rsi-b{sizes[size][0]}")
         if fields["job_state"] in ("H", "Q", "R"):
-            parents[size] = number + ".gadi-pbs"
+            parents[size] = job.removesuffix(".gadi-pbs") + ".gadi-pbs"
         elif fields["job_state"] == "F" and fields.get("Exit_status") == "0":
             parents[size] = None
         else:
-            raise SystemExit(f"Ours job {job} is not active or successful. Check qstat -xf {job}")
+            raise SystemExit(f"Base job {job} is not active or successful. Check qstat -xf {job}")
     train_and_test("static_teaching", "s", parents)
     sys.exit(0)
 
