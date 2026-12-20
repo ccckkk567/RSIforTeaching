@@ -14,8 +14,8 @@ exec 8>"$WORK/logs/v3-r6-submit.lock"
 flock -n 8 || exit 1
 queue=$(qstat -u "$USER")
 echo "$queue"
-if grep -Eq '[[:space:]]v3[[:alnum:]]+' <<< "$queue"; then
-    echo "Existing V3 jobs. Inspect qstat and jobs.log before resubmitting." >&2
+if awk '$4 ~ /^(rsi-?|v3)(c[1-6]|b(08|4)|[oe](08|4)[rt][36])$/ {found=1} END {exit !found}' <<< "$queue"; then
+    echo "Existing RSI jobs. Inspect qstat and jobs.log before resubmitting." >&2
     exit 1
 fi
 install -m 700 scripts/pbs/v3.sh "$WORK/scripts/v3.sh"
@@ -71,6 +71,7 @@ for n in range(1, 7):
         pending.append(n)
 
 def submit(name, wall, variables, *, mem=None, deps=()):
+    name = "rsi-" + name
     queue = "gpuhopper" if mem else "normal"
     resources = (f"ncpus=12,ngpus=1,mem={mem}GB,jobfs=100GB" if mem
                  else "ncpus=4,mem=16GB,jobfs=10GB")
@@ -89,11 +90,11 @@ def submit(name, wall, variables, *, mem=None, deps=()):
         print(line, file=stream)
     return job
 
-collection = {n: submit(f"v3c{n}", "00:20", f"V3_ACTION=collect,ROUND={n}") for n in pending}
+collection = {n: submit(f"c{n}", "00:20", f"V3_ACTION=collect,ROUND={n}") for n in pending}
 base_ids = {}
 for size, (tag, mem, wall, *_rest) in sizes.items():
     base_ids[size] = None if bases.get(size) else submit(
-        f"v3b{tag}", wall, f"V3_ACTION=run,SIZE={size},METHOD=base", mem=90)
+        f"b{tag}", wall, f"V3_ACTION=run,SIZE={size},METHOD=base", mem=90)
 
 for method, code in (("ours", "o"), ("expert_sft", "e")):
     for size, (tag, mem, _, ours, sft, test) in sizes.items():
@@ -103,9 +104,9 @@ for method, code in (("ours", "o"), ("expert_sft", "e")):
             if method == "expert_sft":
                 parents.extend(collection.get(i) for i in range(end-2, end+1))
             common = f"SIZE={size},METHOD={method},ROUND={end}"
-            previous = submit(f"v3{code}{tag}r{end}", ours if method == "ours" else sft,
+            previous = submit(f"{code}{tag}r{end}", ours if method == "ours" else sft,
                               f"V3_ACTION=run,{common}", mem=mem, deps=parents)
-            submit(f"v3{code}{tag}t{end}", test,
+            submit(f"{code}{tag}t{end}", test,
                    f"V3_ACTION=evaluate,{common},SPLIT=test,INFERENCE_SEED=42",
                    mem=90, deps=[previous])
 PY

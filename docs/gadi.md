@@ -1,5 +1,7 @@
 # Gadi 上的 AppWorld 批处理
 
+新作业统一以 `rsi-` 开头，不加实验版本号前缀或后缀。例如 `rsi-c1`、`rsi-o4r3`、`rsi-e08t6`。轮次和模型尺寸保留在作业名中。
+
 本页记录本项目在 Gadi 上验证过的操作和故障。实验协议见 [AppWorld v2](appworld-v2.md)，Run 管理见 [实验配置](experiments.md)。队列限制以 [NCI 队列与计费表](https://opus.nci.org.au/spaces/Help/pages/236881198/Queue+Limits+and+Charge+Rates) 和当次 PBS 返回为准。
 
 ## AppWorld V3
