@@ -8,6 +8,10 @@
 
 V3 的 Run 位于 `outputs/v3`，共享 Expert 位于 `outputs/_expert/appworld_v3`。首次准备使用 `scripts/appworld/prepare_v3.py --local configs/local/appworld.yaml --apply`。R1–R6 每轮保留 V2 的 24 条记录（包括正常失败），各补采 6 题。R7–R9 各采集 30 题。复用来源见每轮 `reuse.json`，原始 API 用量留在 V2。
 
+Ours 每轮评测 Dev，Expert SFT 和 Static Teaching 只在 R0、R3、R6、R9 评测 Dev。三种方法共享同尺寸的 V3 Base R0。
+
+在 Gadi 登录节点的仓库根目录执行 `bash scripts/pbs/v3_r6.sh submit` 会安装新版 v3.sh，并首次提交两个尺寸的 Ours 和 Expert SFT 至 R6。每个尺寸按 R1–3 和 R4–6 分段，R3 和 R6 各挂一次 Test Normal，推理 seed 42。R3 评测和 R4–6 训练可并行。仅 Expert 依赖对应三轮的 CPU 补采。脚本会提交未完成的 Base 和采集作业，不启动 Static。提交中断后先查 qstat 与 `$WORK/logs/jobs.log`。
+
 加载 `$WORK/scripts/runtime.sh` 后，在仓库根目录用 `bash scripts/pbs/v3.sh check` 查看状态。需要启动新版 Worker 时，在 Persistent Session 中使用 `bash scripts/pbs/v3.sh worker`，全局并发 8、单作业 4。已有 Worker 继续使用原参数，切换前先等待在途请求结束。
 
 PBS 运行 `$WORK/scripts/v3.sh` 时传入 `WORK` 和下表变量。脚本本身不提交作业。
@@ -16,7 +20,7 @@ PBS 运行 `$WORK/scripts/v3.sh` 时传入 `WORK` 和下表变量。脚本本身
 |---|---|---|
 | collect | ROUND=1 至 9 | CPU 补采指定轮次，两个尺寸共用 |
 | run | SIZE、METHOD，训练另传 ROUND | 单卡运行 Base 或从原目录续训至指定轮次。训练依赖同尺寸 Base，Expert 还需相应轮次采集完成 |
-| evaluate | SIZE、METHOD、SPLIT、INFERENCE_SEED，可选 RESUME_DIR | 独立评测 Base R0 或训练线 R9，SPLIT 取 test 或 test_challenge |
+| evaluate | SIZE、METHOD、SPLIT、INFERENCE_SEED，可选 ROUND、RESUME_DIR | 独立评测 Base R0 或训练线指定轮次（默认 R9），SPLIT 取 test 或 test_challenge |
 
 SIZE 取 `0.8B` 或 `4B`。METHOD 取 `base`、`expert_sft`、`static_teaching` 或 `ours`。教学与诊断并发 4，评测并发 16。
 

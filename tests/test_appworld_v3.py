@@ -37,6 +37,9 @@ class V3(unittest.TestCase):
         self.assertNotEqual(run_dir(old), run_dir(cfg))
         self.assertEqual(expected_splits(cfg, 6), ["dev"])
         self.assertEqual(expected_splits(cfg, 9), ["dev", "test"])
+        for method in ("expert_sft", "static_teaching", "ours"):
+            points = [n for n in range(10) if "dev" in expected_splits(dict(cfg, method=method), n)]
+            self.assertEqual(points, list(range(10)) if method == "ours" else [0, 3, 6, 9])
         self.assertEqual(cfg["benchmark"]["data"]["counts"]["dev"], 57)
         for i in range(9):
             order = ordered_tasks(cfg, i+1)

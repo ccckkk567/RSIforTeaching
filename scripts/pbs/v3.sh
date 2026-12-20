@@ -77,7 +77,19 @@ fi
    ${METHOD:?} =~ ^(base|expert_sft|static_teaching|ours)$ ]] || exit 2
 module load "${GPU_MODULES[@]}"
 export RAY_TMPDIR="$PBS_JOBFS/r"
-exec 9>"$WORK/logs/v3-$SIZE-$METHOD-42.lock"
+lock="$WORK/logs/v3-$SIZE-$METHOD-42"
+if [[ $V3_ACTION == evaluate ]]; then
+    [[ ${SPLIT:?} =~ ^(test|test_challenge)$ && ${INFERENCE_SEED:?} =~ ^[0-9]+$ ]] || exit 2
+    if [[ $METHOD == base ]]; then
+        n=${ROUND:-0}
+        [[ $n == 0 ]] || exit 2
+    else
+        n=${ROUND:-9}
+        [[ $n =~ ^[1-9]$ ]] || exit 2
+    fi
+    lock+="-eval-r$n-$SPLIT-$INFERENCE_SEED"
+fi
+exec 9>"$lock.lock"
 flock -n 9 || exit 1
 cfg+=(--student "qwen3.5-$SIZE")
 export RSI_STUDENT_API_URL RSI_STUDENT_API_KEY
@@ -87,10 +99,7 @@ with socket.socket() as s:
     print(f"http://127.0.0.1:{s.getsockname()[1]}/v1")')
 RSI_STUDENT_API_KEY=$("$py" -c 'import secrets; print(secrets.token_hex(32))')
 if [[ $V3_ACTION == evaluate ]]; then
-    [[ ${SPLIT:?} =~ ^(test|test_challenge)$ && ${INFERENCE_SEED:?} =~ ^[0-9]+$ ]] || exit 2
     root=$("${cli[@]}" path "${cfg[@]}" --method "$METHOD")
-    n=9
-    if [[ $METHOD == base ]]; then n=0; fi
     args=(evaluate --source-run "$root" --source-round "$n" --split "$SPLIT"
           --eval-concurrency 16 --inference-seed "$INFERENCE_SEED")
     if [[ -n ${RESUME_DIR:-} ]]; then args+=(--resume-dir "$RESUME_DIR"); fi

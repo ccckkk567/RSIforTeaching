@@ -8,7 +8,8 @@ from rsiforteaching.state import read, rows
 
 
 def expected_splits(config, n):
-    result = ["dev"]
+    milestones = config.get("protocol") == "appworld_v3" and config["method"] in ("expert_sft", "static_teaching")
+    result = ["dev"] if not milestones or n in (0, 3, 6, 9) else []
     if n in config["evaluation"]["official_dev_rounds"]:
         result.append("official_dev")
     if config["method"] == "base" or n == config["rounds"]:

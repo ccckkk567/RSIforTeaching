@@ -145,7 +145,8 @@ def decorate(summary, run, rounds, evaluations):
         prev = previous.get(split)
         if point["source_kind"] == "reused":
             continue
-        if prev and (split != "dev" or prev["source_round"] == n-1 or
+        milestone = run["protocol"] == "appworld_v3" and run["method"] in ("expert_sft", "static_teaching")
+        if prev and (milestone or split != "dev" or prev["source_round"] == n-1 or
                      all(rounds[j].get("feedback_reused") for j in range(prev["source_round"]+1, n))):
             delta = paired(point, prev)
             if delta:

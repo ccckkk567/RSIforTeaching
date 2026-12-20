@@ -292,7 +292,7 @@ async def _run_stages(root, config, stop_after, resume_training, reporter, throu
                 if state["method"] == "ours":
                     update(root, stage="feedback")
                 else:
-                    advance_round(root, config, n, previous_dev=n)
+                    advance_round(root, config, n, previous_dev=n if "dev" in splits else state["previous_dev"])
                     publish_ready = True
             elif stage == "feedback" and is_v2(config):
                 from rsiforteaching.workflows.appworld_v2 import learn

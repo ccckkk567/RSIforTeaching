@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Initial V3 launch, two sizes, Ours and Expert SFT. No Static or R7+ jobs.
+set -eo pipefail
+umask 077
+[[ -z ${PBS_JOBID:-} && ${1:-} == submit ]] || {
+    echo 'On a Gadi login node: bash scripts/pbs/v3_r6.sh submit' >&2
+    exit 2
+}
+source /scratch/wd09/sy3812/accept/scripts/runtime.sh
+cd "$REPO"
+module load "$PYTHON_MODULE"
+export PYTHONPATH="$REPO/src" PYTHONDONTWRITEBYTECODE=1 TMPDIR="$WORK/tmp"
+exec 8>"$WORK/logs/v3-r6-submit.lock"
+flock -n 8 || exit 1
+queue=$(qstat -u "$USER")
+echo "$queue"
+if grep -Eq '[[:space:]]v3[[:alnum:]]+' <<< "$queue"; then
+    echo "Existing V3 jobs. Inspect qstat and jobs.log before resubmitting." >&2
+    exit 1
+fi
+install -m 700 scripts/pbs/v3.sh "$WORK/scripts/v3.sh"
+"$CONTROL/bin/python" -u - <<'PY'
+import os
+import subprocess
+from pathlib import Path
+
+from rsiforteaching.config import load_config, run_dir
+from rsiforteaching.data.expert import expert_data, expert_root
+from rsiforteaching.integrations.gadi_azure import live_instance
+from rsiforteaching.state import read
+
+work = Path(os.environ["WORK"])
+logs = work / "logs"
+payload = work / "scripts/v3.sh"
+bridge = work / "azure_bridge"
+print("Worker", live_instance(bridge).name)
+beat = read(bridge / "worker.json")
+if (beat.get("concurrency"), beat.get("per_job")) != (8, 4):
+    print("Worker limits unknown or different from 8/4. Azure stages may take longer.")
+
+def cfg(size, method):
+    return load_config("configs/experiments/appworld-v3.yaml", method, "configs/local/appworld.yaml",
+                       student="qwen3.5-" + size, seed=42)
+
+# Walltimes are HH:MM per three-round block, except Base and individual Test Normal jobs.
+sizes = {
+    "0.8B": ("08", 90, "01:00", "03:00", "01:35", "00:40"),
+    "4B":   ("4", 120, "01:00", "03:30", "01:50", "00:40"),
+}
+bases = {}
+for size in sizes:
+    base = run_dir(cfg(size, "base"))
+    if (base / "state.json").exists():
+        bases[size] = read(base / "state.json")["stage"] == "done"
+    for method in ("ours", "expert_sft"):
+        root = run_dir(cfg(size, method))
+        if (root / "state.json").exists():
+            raise SystemExit(f"Initial launch only. Inspect existing Run {root}")
+
+expert = cfg("4B", "expert_sft")
+source = expert_root(expert)
+expert["training"]["expert_root"] = str(source)
+pending = []
+for n in range(1, 7):
+    folder = source / f"round_{n:03}"
+    if (folder / "collection.json").is_file():
+        expert_data(expert, n)
+    else:
+        if len(read(folder / "reuse.json")["results"]) != 24:
+            raise SystemExit(f"Check Expert reuse in {folder}")
+        pending.append(n)
+
+def submit(name, wall, variables, *, mem=None, deps=()):
+    queue = "gpuhopper" if mem else "normal"
+    resources = (f"ncpus=12,ngpus=1,mem={mem}GB,jobfs=100GB" if mem
+                 else "ncpus=4,mem=16GB,jobfs=10GB")
+    args = ["qsub", "-P", os.environ["ACCOUNT"], "-q", queue, "-N", name, "-j", "oe", "-S", "/bin/bash",
+            "-l", f"{resources},walltime={wall}:00,storage={os.environ['STORAGE']}",
+            "-v", f"WORK={work},{variables}"]
+    parents = ":".join(x for x in deps if x)
+    if parents:
+        args.extend(["-W", "depend=afterok:" + parents])
+    job = subprocess.check_output([*args, str(payload)], cwd=logs, text=True).strip()
+    if not job:
+        raise SystemExit(f"No PBS ID for {name}. Check qstat.")
+    line = f"{name} {job} {wall} afterok={parents or '-'}"
+    print(line)
+    with (logs / "jobs.log").open("a") as stream:
+        print(line, file=stream)
+    return job
+
+collection = {n: submit(f"v3c{n}", "00:20", f"V3_ACTION=collect,ROUND={n}") for n in pending}
+base_ids = {}
+for size, (tag, mem, wall, *_rest) in sizes.items():
+    base_ids[size] = None if bases.get(size) else submit(
+        f"v3b{tag}", wall, f"V3_ACTION=run,SIZE={size},METHOD=base", mem=90)
+
+for method, code in (("ours", "o"), ("expert_sft", "e")):
+    for size, (tag, mem, _, ours, sft, test) in sizes.items():
+        previous = base_ids[size]
+        for end in (3, 6):
+            parents = [previous]
+            if method == "expert_sft":
+                parents.extend(collection.get(i) for i in range(end-2, end+1))
+            common = f"SIZE={size},METHOD={method},ROUND={end}"
+            previous = submit(f"v3{code}{tag}r{end}", ours if method == "ours" else sft,
+                              f"V3_ACTION=run,{common}", mem=mem, deps=parents)
+            submit(f"v3{code}{tag}t{end}", test,
+                   f"V3_ACTION=evaluate,{common},SPLIT=test,INFERENCE_SEED=42",
+                   mem=90, deps=[previous])
+PY
+qstat -u "$USER"
