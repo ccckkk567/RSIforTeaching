@@ -27,6 +27,12 @@ done
 logs="$RSI_DATA/logs/helios"
 mkdir -p -- "$logs"
 vars=RSI_ROOT,RSI_REPO,RSI_GROUP,RSI_DATA,RSI_CPU_VENV,RSI_ARM_SIF,RSI_ARM_ENV,RSI_MEGATRON,RSI_GPU_COUNT,RSI_GPU_CORES,RSI_GPU_MEM
+if [[ -n ${APPWORLD_ROOT:-} ]]; then
+    : "${WORK:?Source configs/local/runtime.sh}" "${IMAGE:?Missing AppWorld SIF}"
+    export WORK IMAGE APPWORLD_ROOT
+    export TIKTOKEN_CACHE_DIR="$WORK/data/tiktoken"
+    vars+=,WORK,IMAGE,APPWORLD_ROOT,TIKTOKEN_CACHE_DIR
+fi
 for name in ALFWORLD_DATA RSI_CREDENTIALS_FILE HF_TOKEN TINKER_API_KEY SWANLAB_API_KEY; do
     [[ ! -v $name ]] || vars+=",$name"
 done

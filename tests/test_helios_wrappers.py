@@ -33,6 +33,18 @@ class HeliosSubmissionTest(unittest.TestCase):
             self.assertNotEqual(too_small.returncode, 0)
             self.assertIn("GPU count", too_small.stderr)
 
+            overlay["model_paths"] = {"qwen3.5-0.8B": str(group / "small"), "qwen3.5-4B": str(group / "large")}
+            local.write_text(yaml.safe_dump(overlay), encoding="utf-8")
+            for size, model in (("0.8B", "small"), ("4B", "large")):
+                args = [sys.executable, SCRIPTS / "job-config.py", "run", "--config",
+                        repo / "configs/experiments/appworld-v3.yaml", "--local", local,
+                        "--student", f"qwen3.5-{size}", "--method", "ours", "--seed", "43",
+                        "--condition", "check", "--name", "pilot"]
+                fields = subprocess.check_output(args, env=env, text=True).splitlines()
+                self.assertEqual(Path(fields[0]), group / f"outputs/helios/pilot/appworld/qwen3.5-{size}/ours/check/seed-43")
+                self.assertEqual(Path(fields[5]), group / model)
+                self.assertEqual(fields[6], "appworld")
+
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Helios Bash/srun stub runs on Linux")
 class HeliosWrapperTest(unittest.TestCase):

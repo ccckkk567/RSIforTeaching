@@ -27,10 +27,15 @@ def main():
         parser.add_argument("--config", required=True)
         parser.add_argument("--local", required=True)
         parser.add_argument("--method")
+        parser.add_argument("--student")
+        parser.add_argument("--seed", type=int)
+        parser.add_argument("--name")
+        parser.add_argument("--condition")
         args, _ = parser.parse_known_args(arguments)
         if not args.config or not args.local:
             parser.error("config and local overlay paths must be non-empty")
-        config = rsi.load_config(args.config, "base" if stage == "evaluate" else args.method, args.local)
+        config = rsi.load_config(args.config, "base" if stage == "evaluate" else args.method, args.local,
+                                 student=args.student, seed=args.seed, name=args.name, condition=args.condition)
         root = rsi.run_dir(config)
     else:
         parser.error(f"Unknown Helios command {stage!r}")
