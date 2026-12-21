@@ -96,18 +96,25 @@ async def ask(root, cfg, n, ref, stage, body, *, pending_log=None):
 
 
 class InvalidEvidence(ValueError):
-    """A second invalid response requires an explicit workflow resume."""
+    """Exhausting the stage's correction attempts requires an explicit workflow resume."""
 
 
 async def checked_call(root, cfg, n, ref, stage, body, check):
     """Only retry malformed evidence. Never echo a rejected response into another request."""
     attempts = []
-    for index in (1, 2):
-        key = f"{ref}.{index}" if index == 2 or stage == "evolution" else ref
+    max_attempts = 4 if stage == "evolution" else 2
+    for index in range(1, max_attempts + 1):
+        key = f"{ref}.{index}" if stage == "evolution" or index > 1 else ref
         attempts.append(dict(source_id=f"R{n:02}.{key}"))
         log = {}
         try:
             raw = await ask(root, cfg, n, key, stage, body, pending_log=log)
+            if stage == "evolution" and log:
+                log["skill_chars"] = {
+                    name: len(slot["content"])
+                    for name, slot in raw["skills_update"].items()
+                    if slot["content"] is not None
+                }
             return check(raw), attempts
         except ValueError as error:
             if log.get("issue") and not log.get("issue_kind"):
@@ -117,12 +124,12 @@ async def checked_call(root, cfg, n, ref, stage, body, check):
             if log:
                 log.update(issue=message, issue_kind="format")
             write(root / f"reflections/round_{n:03}/invalid_{ref}.json", attempts)
-            if index == 2:
+            if index == max_attempts:
                 raise InvalidEvidence(f"R{n:02} {ref}: {message}") from error
             body = dict(body, correction=f"Return the full corrected JSON object. {message}")
         finally:
             if log:
-                if index == 2:
+                if index > 1:
                     log.update(retry=True, retry_of=attempts[0]["source_id"])
                 append(current_attempt.get() / "teacher_calls.jsonl", log)
 
@@ -307,6 +314,7 @@ def decision(n, data, body, *, task_ids=()):
     if len(issues) > 10 or len({x["id"].strip() for x in issues if x["id"].strip()}) != len(issues):
         raise ValueError("Supply at most ten distinct bottleneck IDs")
     changes = []
+    skill_issues = []
     for name, slot in data["skills_update"].items():
         fields = ("content", "rationale", "hypothesis", "expected_observation")
         if slot["operation"] == "unchanged":
@@ -317,13 +325,27 @@ def decision(n, data, body, *, task_ids=()):
             raise ValueError(f"Incomplete update for {name}")
         refs_ok(slot["evidence_refs"], allowed, cards=cards)
         content = slot["content"]
-        if len(content) > body["skills_budget"][name] or content.lstrip().startswith(("---", "```")):
-            raise ValueError(f"{name}: respect Markdown and character budget")
+        limit = body["skills_budget"][name]
+        actual = len(content)
+        if actual > limit:
+            skill_issues.append(
+                f"{name} has {actual} characters, limit {limit}, excess {actual - limit}. "
+                "Return the complete replacement body. Consolidate overlapping guidance "
+                "and remove redundant wording while preserving the intended meaning. "
+                f"Aim for about {limit * 9 // 10} characters to leave room."
+            )
+        if content.lstrip().startswith(("---", "```")):
+            skill_issues.append(
+                f"{name} must be plain Markdown without YAML front matter "
+                "or enclosing code fences."
+            )
         if content.strip() == body["current_skills"][name].strip():
             slot.update(operation="unchanged", evidence_refs=[], **dict.fromkeys(fields))
             continue
         changes.append(dict(change_id=f"R{n:02}.{name}", slot=name,
                             **{k: slot[k] for k in (*fields[1:], "evidence_refs")}))
+    if skill_issues:
+        raise ValueError(" ".join(skill_issues))
     transferable(data, task_ids=task_ids)
     return dict(**data, trigger="student_learning", mode="unified", round=n, version_before=n-1, version_after=n,
                 status="adopted" if changes else "no_op", changed_slots=[c["slot"] for c in changes], changes=changes)
