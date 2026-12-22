@@ -67,8 +67,16 @@ case $role in
             opts+=(--mount "type=bind,src=$RSI_ARM_ENV,dst=/opt/sglang,image-src=/env,ro")
             container_pwd=/opt/sglang/rsi-src/slime
             export APPTAINERENV_PYTHONPATH="$RSI_REPO/src:$container_pwd"
-            command=(/bin/sh -c '
+            if [[ ${1:-} == train.py && $RSI_RUN_ROOT == */qwen3.5-4B/* &&
+                  -f $RSI_RUN_ROOT/checkpoints/stream/megatron/latest_checkpointed_iteration.txt ]]; then
+                export APPTAINERENV_RSI_RESUME_PATCH="$RSI_REPO/scripts/helios/adam_resume.py"
+            fi
+            command=(/bin/sh -ec '
                 export LD_LIBRARY_PATH="/opt/sglang/lib/python3.12/site-packages/nvidia/nccl/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+                if [ -n "${RSI_RESUME_PATCH:-}" ]; then
+                    /opt/sglang/bin/python "$RSI_RESUME_PATCH" /tmp/rsi-resume
+                    export PYTHONPATH="/tmp/rsi-resume:$PYTHONPATH"
+                fi
                 exec /opt/sglang/bin/python "$@"
             ' rsi-training)
         else
