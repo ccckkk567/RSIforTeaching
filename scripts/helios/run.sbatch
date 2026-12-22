@@ -71,10 +71,10 @@ if [[ $1 == evaluate-round ]]; then
     unset RSI_PREDECESSOR
 fi
 if [[ ${RSI_WEBSHOP_ARM:-} ]]; then
-    [[ $RSI_RUNNER == webshop && $1 == run ]]
+    [[ $RSI_RUNNER == webshop && ( $1 == run || $1 == evaluate ) ]]
     export RSI_GPU_COMPONENT=$SLURM_JOB_ID
     nodes=127.0.0.1
-    if [[ -f $RSI_RUN_ROOT/state.json ]]; then set -- "$@" --resume-if-exists; fi
+    if [[ $1 == run && -f $RSI_RUN_ROOT/state.json ]]; then set -- "$@" --resume-if-exists; fi
 else
     export RSI_GPU_COMPONENT=${SLURM_JOB_ID_HET_GROUP_1:?Missing GPU component job ID}
     nodes=$(scontrol show hostnames "${SLURM_JOB_NODELIST_HET_GROUP_1:?Missing GPU component nodes}")

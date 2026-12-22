@@ -237,6 +237,34 @@ class WebShopV5(unittest.IsolatedAsyncioTestCase):
     async def one_task(self, root, config, phase, n):
         return await appworld.run_job(root, config, phase, n, tasks=["1500"])
 
+    async def test_pilot_r3(self):
+        from rsiforteaching import cli
+        self.start()
+        checkpoint = self.root / "checkpoints/round_003"
+        checkpoint.mkdir(parents=True)
+        write(checkpoint / "checkpoint.json", dict(round=3, inference_model_path=str(checkpoint), iteration=7))
+        args = SimpleNamespace(command="evaluate", source_run=str(self.root), source_round=3, split="test",
+                               config=None, checkpoint=None, student=None, local=None, pilot_r3=True)
+        update(self.root, round=3, stage="feedback")
+        with self.assertRaisesRegex(ValueError, "completed"):
+            await cli.dispatch(args)
+        update(self.root, round=4, stage="teaching")
+        before = read(self.root / "state.json")
+        args.pilot_r3 = False
+        with self.assertRaisesRegex(ValueError, "pilot-r3"):
+            await cli.dispatch(args)
+        args.pilot_r3 = True
+        with patch.object(cli, "StudentService") as service, patch.object(cli, "evaluate_student", new_callable=AsyncMock) as ev:
+            service.return_value = AsyncMock(active=str(checkpoint))
+            ev.return_value = {"total": 500}
+            result = await cli.dispatch(args)
+            service.return_value.activate.assert_awaited_once_with(str(checkpoint))
+            self.assertEqual(len(ev.await_args.args[1]["v5_inputs"]["splits"]["test"]), 500)
+        self.assertEqual(result["source_round"], 3)
+        self.assertEqual(result["source_method"], "ours")
+        self.assertEqual(Path(result["run"]).parent, self.root / "standalone/round_003/test")
+        self.assertEqual(read(self.root / "state.json"), before)
+
     async def test_accounting_and_final(self):
         cfg = self.cfg
         cfg["method"] = "base"
