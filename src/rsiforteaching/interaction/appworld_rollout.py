@@ -24,7 +24,12 @@ def python_action(answer):
     return code
 
 
-async def run_rollout(history, config, checkpoint, phase, choose, worker, recorder):
+def append_observation(history, answer, output):
+    history.extend([answer.message(), {"role": "user", "content": "Observation:\n" + output}])
+
+
+async def run_rollout(history, config, checkpoint, phase, choose, worker, recorder, *,
+                      start_index=0, student_attempt=False):
     teaching = phase == "teaching"
     shop = config.get("benchmark", {}).get("runner") == "webshop"
     if shop:
@@ -44,19 +49,19 @@ async def run_rollout(history, config, checkpoint, phase, choose, worker, record
             raise ValueError("Invalid environment step response")
         output = visible_output(result["observation"], chars, original_chars=result.pop("original_chars", None))
         recorder.observation(index, None, {**result, "action": action, "observation": output})
-        history.extend([answer.message(), {"role": "user", "content": "Observation:\n" + output}])
+        append_observation(history, answer, output)
         return result["completed"]
 
     try:
         async with budget:
-            for i in range(limits["max_steps"]):
+            for i in range(start_index, limits["max_steps"]):
                 request = build_request(history, student, tools=[])
                 thinking = request.generation["chat_template_kwargs"]["enable_thinking"]
                 size = token_length(request.messages, request.tools, checkpoint, True, thinking)
                 if size + request.generation["max_tokens"] > student["context_length"]:
                     stop = "context_limit"
                     break
-                budget_args = (i, limits["max_steps"]) if teaching and round_teaching(config) else ()
+                budget_args = (i, limits["max_steps"]) if teaching and not student_attempt and round_teaching(config) else ()
                 selection = await choose(request, *budget_args)
                 answer = selection.accepted
                 if not selection.issue:
@@ -64,7 +69,7 @@ async def run_rollout(history, config, checkpoint, phase, choose, worker, record
                         action = native_action(answer)
                     except ValueError as error:
                         selection.issue_kind, selection.issue = "format", str(error)
-                if teaching and not selection.issue:
+                if teaching and not student_attempt and not selection.issue:
                     sample = supervised_messages(request.messages, answer)
                     size = token_length(sample, request.tools, checkpoint, False, thinking)
                     if size > config["training"]["sequence_length"]:

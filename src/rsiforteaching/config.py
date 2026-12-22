@@ -36,6 +36,8 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
     config = merge(config, spec)
     if local:
         config = merge(config, load(Path(local)))
+        if is_v5(spec) and not is_v5(config):
+            raise ValueError("Remove the old protocol override from --local")
     for field in ("standalone", "resolved_source"):
         if field in config:
             raise ValueError(f"{field} is saved by the workflow, not an experiment override")
@@ -58,20 +60,34 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
             raise ValueError("Incompatible AppWorld schedule or student history")
         if config["benchmark"]["runner"] != "appworld" or config["benchmark"]["name"] != "appworld":
             raise ValueError("appworld_v2 requires AppWorld")
-    if is_v4(config):
+    if paired_protocol(config):
         bench = config["benchmark"]["runner"]
         finals = ["test", "test_challenge"] if bench == "appworld" else ["test"]
-        if (config["protocol"] != f"{bench}_v4" or config["rounds"] != 9 or config["seed"] != 42
+        if ((is_v4(config) and config["protocol"] != f"{bench}_v4") or config["rounds"] != 9 or config["seed"] != 42
                 or config["student"].get("preserve_history_cot") or not config["student"].get("enable_thinking")
                 or not config["evaluation"]["run_test"] or config["evaluation"]["final_splits"] != finals
                 or config["evaluation"].get("shared_r0_run") or config["evaluation"].get("independent_dev")):
-            raise ValueError("V4 requires the fixed nine-round schedule and independent final tests")
+            raise ValueError("Expected the fixed nine-round schedule and independent final tests")
+    if is_v5(config):
+        env = config["benchmark"]
+        for field, maximum in (("policy_chars", 1500), ("max_inspections", 10)):
+            value = config["learning"][field]
+            if type(value) is not int or not 1 <= value <= maximum:
+                raise ValueError(f"Expected learning.{field} between 1 and {maximum}")
+        if (env["runner"] != "webshop" or env["name"] != "webshop" or env["world_seed"] != 42
+                or env["observation_mode"] != "text_rich" or env["data"]["seed"] != 42
+                or env["data"]["counts"] != dict(train=1350, dev=900, test=500)
+                or env["prompt"] != "webshop-v5.md" or config["learning"]["batch"] != 150
+                or config["teacher"]["prompt_cache"] != "ordered" or config["evaluation"]["official_dev_rounds"]
+                or any(config[k]["max_steps"] != 15 for k in ("teaching", "evaluation"))
+                or config["interaction"]["format_corrections"] != 0):
+            raise ValueError("Expected WebShop V5 splits, action budget and automatic caching")
     if round_teaching(config):
         if (config["teacher"]["expert_format"] != "json_schema" or config["teacher"]["task_reasoning"] != "explicit"
                 or config["teacher"]["provider"] != "azure_responses"):
             raise ValueError("Expected explicit Azure teacher")
-        if any(config[section][key] < 1 for section, key in (("learning", "reflection_concurrency"),
-               ("teaching", "concurrency"), ("evaluation", "concurrency"))):
+        if (any(config[k]["concurrency"] < 1 for k in ("teaching", "evaluation"))
+                or not is_v5(config) and config["learning"]["reflection_concurrency"] < 1):
             raise ValueError("Positive concurrency required")
         if any(config["training"].get(k) != v for k, v in dict(batch=16, mode="b1", epochs=1, pool="round",
                 lr_decay_style="constant", lr_warmup_iters=3, lr_warmup_fraction=None, save_interval="round").items()):
@@ -108,7 +124,7 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
         config[key] = str((path.parent / os.path.expandvars(config[key])).resolve())
     if round_teaching(config):
         teacher = config["teacher"]
-        key = "v4_root" if is_v4(config) else "v2_root"
+        key = "v5_root" if is_v5(config) else "v4_root" if is_v4(config) else "v2_root"
         teacher[key] = str((Path(config["project"]) / os.path.expandvars(teacher[key])).resolve())
     if skills := config.get("teacher", {}).get("seed_skills_dir"):
         config["teacher"]["seed_skills_dir"] = str((path.parent / os.path.expandvars(skills)).resolve())
@@ -128,6 +144,15 @@ def is_v4(config):
     return config.get("protocol") in ("appworld_v4", "webshop_v4")
 
 
+def is_v5(config):
+    return config.get("protocol") == "webshop_v5"
+
+
+def paired_protocol(config):
+    """Final tests only, paired feedback for Ours after effective updates."""
+    return is_v4(config) or is_v5(config)
+
+
 def is_v2(config):
     """V2 and V3 share the frozen-per-round teaching and B1 engine."""
     return config.get("protocol") in ("appworld_v2", "appworld_v3")
@@ -135,7 +160,7 @@ def is_v2(config):
 
 def round_teaching(config):
     """One frozen teacher per round, followed by a single B1 segment."""
-    return is_v2(config) or is_v4(config)
+    return is_v2(config) or paired_protocol(config)
 
 
 def comparable_config(config):

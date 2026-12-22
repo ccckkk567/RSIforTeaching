@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from rsiforteaching.attempts import current_attempt
-from rsiforteaching.config import is_v4, student_environment
+from rsiforteaching.config import is_v4, paired_protocol, student_environment
 from rsiforteaching.data.expert import ordered_tasks
 from rsiforteaching.integrations.slime import check_resume, consumption, launch, training_command
 from rsiforteaching.state import read, rows, write
@@ -266,15 +266,15 @@ async def segment(root, cfg, dataset, n):
                   configured_epochs=1, global_batch_size=16, dropped_samples=len(plan["dropped"]),
                   effective_epochs=stats["consumed_samples"]/dataset["samples"] if dataset["samples"] else None,
                   skip_reason=reason, cumulative=cumulative, seconds=sum(times) if None not in times else None, **stats)
-    counts = exposure(dataset, plan, directory, detailed=is_v4(cfg))
+    counts = exposure(dataset, plan, directory, detailed=paired_protocol(cfg))
     eligible = {s["rollout"] for s in dataset["sources"]}
     source = root if not dataset.get("expert_root") else Path(dataset["expert_root"]) / f"round_{n:03}"
     for uid in eligible:
         task = read(source / "rollouts" / uid / "result.json")["task"]
-        counts.setdefault(task, empty_exposure(True, is_v4(cfg)))
+        counts.setdefault(task, empty_exposure(True, paired_protocol(cfg)))
     for task in ordered_tasks(cfg, n):
-        counts.setdefault(task, empty_exposure(is_v4(cfg) and cfg["method"] != "expert_sft", is_v4(cfg)))
+        counts.setdefault(task, empty_exposure(is_v4(cfg) and cfg["method"] != "expert_sft", paired_protocol(cfg)))
     write(path.with_name("exposure.json"), counts)
     write(path, result)
-    prune(root, n, result, retain_source=is_v4(cfg))
+    prune(root, n, result, retain_source=paired_protocol(cfg))
     return result

@@ -13,43 +13,78 @@ from pathlib import Path
 
 def summarize(entries, rounds=False, rates=None):
     groups = defaultdict(Counter)
-    fields = ("prompt_tokens", "cached_tokens", "cache_write_tokens", "completion_tokens")
+    fields = dict(input="prompt_tokens", read="cached_tokens", write="cache_write_tokens",
+                  output="completion_tokens", reasoning="reasoning_tokens", seconds="seconds")
+    launches = defaultdict(set)
     for row in entries:
-        u = row.get("usage") or {}
-        key = (row.get("deployment", "?"), row.get("round", 0) if rounds else "all")
-        for stage in (row["stage"], "TOTAL"):
-            c = groups[(*key, stage)]
+        usage = row.get("usage") or {}
+        n = row.get("round", 0) if rounds else "all"
+        model = row.get("deployment") or "?"
+        stage = row.get("stage") or row["purpose"]
+        automatic = row.get("cache_mode") == "implicit"
+        values = {k: usage.get(field) for k, field in fields.items()}
+        for label in (stage, "TOTAL"):
+            key = (model, n, label)
+            c = groups[key]
+            if row.get("attempt_id"):
+                launches[key].add(row["attempt_id"])
             c["calls"] += 1
-            c["issues"] += bool(row.get("issue"))
-            c["retries_flagged"] += bool(row.get("retry"))
-            if not all(isinstance(u.get(k), int) for k in fields):
+            c["issues"] += bool(row.get("issue") or row.get("issue_kind"))
+            c["retries_flagged"] += bool(row.get("retry") or row.get("retry_of"))
+            c["inspection_calls"] += bool(row.get("inspection"))
+            for field, value in values.items():
+                if value is not None:
+                    c[field] += value
+                    c[field + "_calls"] += 1
+            p, r, w, o = (values[k] for k in ("input", "read", "write", "output"))
+            if automatic and w is None:
+                w = 0  # No separately billed write. Leave observed usage and its coverage untouched.
+            if p is not None and r is not None:
+                if not 0 <= r <= p:
+                    raise ValueError("Check cache accounting for this deployment")
+                c.update(paired_input=p, paired_read=r, hits=int(r > 0), covered=1)
+                if w is not None:
+                    if not 0 <= w <= p-r:
+                        raise ValueError("Check cache writes for this deployment")
+                    c.update(ordinary=p-r-w, priced_input=p, priced_write=w, ordinary_calls=1)
+            if None in (p, r, w, o):
                 c["missing_usage"] += 1
-                continue
-            i, r, w, o = (u[k] for k in fields)
-            if min(i-r-w, r, w, o) < 0:
-                raise ValueError("Check cache accounting for this deployment")
-            c.update(input=i, read=r, write=w, ordinary=i-r-w, output=o, hits=int(r > 0))
-            if u.get("reasoning_tokens") is not None:
-                c["reasoning"] += u["reasoning_tokens"]
-    for (model, n, stage), c in sorted(groups.items()):
-        result = dict(deployment=model, round=n, stage=stage)
-        for k in ("calls", "issues", "retries_flagged", "missing_usage", "input", "ordinary",
-                  "read", "write", "output", "reasoning"):
-            result[k] = c.get(k, "") if k == "reasoning" else c[k]
 
-        def pct(a, b):
-            return round(a * 100 / b, 3) if b else ""
-        result["requests_hit_pct"] = pct(c["hits"], c["calls"] - c["missing_usage"])
-        result["input_read_pct"] = pct(c["read"], c["input"])
-        result["input_write_pct"] = pct(c["write"], c["input"])
+    def pct(a, b):
+        return round(a * 100 / b, 3) if b else ""
+
+    for key, c in sorted(groups.items()):
+        model, n, stage = key
+        result = dict(deployment=model, round=n, stage=stage, attempts=len(launches[key]))
+        for k in ("calls", "issues", "retries_flagged", "inspection_calls", "missing_usage"):
+            result[k] = c[k]
+        for field in (*fields, "ordinary"):
+            known = c[field + "_calls"]
+            result[field] = c[field] if known else ""
+            result[field + "_calls"] = known
+        result["cache_covered_calls"] = c["covered"]
+        result["cache_coverage_pct"] = pct(c["covered"], c["calls"])
+        result["requests_hit_pct"] = pct(c["hits"], c["covered"])
+        result["input_read_pct"] = pct(c["paired_read"], c["paired_input"])
+        result["input_write_pct"] = pct(c["priced_write"], c["priced_input"]) if c["write_calls"] else ""
+        result["cost_coverage_pct"] = pct(c["calls"]-c["missing_usage"], c["calls"])
         if rates is not None:
-            values = (c["ordinary"], c["read"], c["write"], c["output"])
-            result["known_cost"] = round(sum(x*y for x, y in zip(values, rates))/1e6, 6)
-        if c["calls"] == c["missing_usage"]:
-            for key in ("input", "ordinary", "read", "write", "output", "reasoning", "known_cost"):
-                if key in result:
-                    result[key] = ""
+            billed = ("ordinary", "read", "write", "output")
+            cost = sum(c[k]*rate for k, rate in zip(billed, rates)) / 1e6
+            known = any(c[k + "_calls"] for k in ("ordinary", "read", "output")) or c["write"] > 0
+            result["known_cost"] = round(cost, 8) if known else ""
+            result["per_student_cost"] = round(cost/2, 8) if known and stage == "expert" else ""
         yield result
+
+
+def completed_tasks(root):
+    counts = Counter()
+    for path in root.glob("**/rollouts/*/result.json"):
+        report = json.loads(path.read_text(encoding="utf8"))
+        if report.get("phase") == "teaching" and report["status"] in ("passed", "failed"):
+            counts[report["round"]] += 1
+    counts["all"] = sum(counts.values())
+    return counts
 
 
 def entries(root):
@@ -70,8 +105,10 @@ if __name__ == "__main__":
     parser.add_argument("--rounds", action="store_true")
     parser.add_argument("--rates", type=float, nargs=4, metavar=("IN", "READ", "WRITE", "OUT"))
     args = parser.parse_args()
+    counts = completed_tasks(args.root) if args.root.is_dir() else {}
     writer = None
     for row in summarize(entries(args.root), args.rounds, args.rates):
+        row["completed_tasks"] = counts.get(row["round"], "") if row["stage"] == "TOTAL" else ""
         if writer is None:
             writer = csv.DictWriter(sys.stdout, fieldnames=list(row))
             writer.writeheader()

@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 import json
 
-from rsiforteaching.config import is_v2, is_v4, round_teaching
+from rsiforteaching.config import is_v2, is_v4, is_v5, round_teaching
 from rsiforteaching.data.expert import expert_data, ordered_tasks
 from rsiforteaching.data.records import Response
 from rsiforteaching.data.trajectory import steps
@@ -59,6 +59,9 @@ def export_sft_dataset(root, config, n, length=token_length):
     else:
         raise ValueError(f"Unknown demonstration pool {pool}")
     stepwise = round_teaching(config)
+    if is_v5(config) and not collection:
+        by_task = {r["task"]: r for r in selected if r.get("demo_success") is True}
+        selected = [by_task[t] for t in ordered_tasks(config, n) if t in by_task]
     if is_v2(config):
         selected.sort(key=lambda r: r["task"])
     path = directory / "train.jsonl"
@@ -79,6 +82,9 @@ def export_sft_dataset(root, config, n, length=token_length):
                 if (report["phase"] != "teaching" or report["round"] > n
                         or (not selection and report["task_success"] is not True)):
                     raise ValueError(f"Invalid teaching demonstration {entry['id']}")
+                if is_v5(config) and (report != entry or report["round"] != n
+                                      or not collection and report.get("demo_success") is not True):
+                    raise ValueError("Expected a successful V5 demonstration from this round")
                 if collection and report != entry:
                     raise ValueError(f"Changed expert result: {entry['id']}")
                 indices = []
@@ -94,6 +100,13 @@ def export_sft_dataset(root, config, n, length=token_length):
                 for sample in examples(report):
                     if stepwise and sample["metadata"]["step_index"] not in targets:
                         continue
+                    if is_v5(config):
+                        meta = sample["metadata"]
+                        start = 0 if collection else report["start_step"]
+                        if (meta["response_source"] != ("expert" if collection else "teacher_act")
+                                or meta["step_index"] < start or meta.get("reasoning_source") != "teacher"
+                                or meta.get("content_prefix_source") != "teacher"):
+                            raise ValueError("Only executed teacher suffixes can be supervised")
                     if collection:
                         sample["metadata"].update(student_checkpoint=checkpoint, collection_path=entry["directory"],
                                                   tokenizer_source=collection["tokenizer_source"])

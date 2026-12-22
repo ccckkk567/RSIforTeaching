@@ -1,0 +1,2 @@
+In the JSON response, put the brief, visible explanation in explanation. In content return exactly one native action on one line, either search[query] or click[label]. For a click, use the visible label of a product, option or control. Copy only the text inside button markers such as [button] and [button_]. A purchase ends the episode.
+Do not add an action prefix, Markdown or other text to content. Do not write literal <think> or </think> tags in either field.

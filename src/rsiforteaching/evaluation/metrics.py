@@ -3,7 +3,7 @@ from pathlib import Path
 
 import yaml
 
-from rsiforteaching.config import is_v2, is_v4
+from rsiforteaching.config import is_v2, is_v5, paired_protocol
 from rsiforteaching.state import read, rows
 from rsiforteaching.workflows.sources import record_teacher_version, round_finished, student_at, teacher_at
 
@@ -196,6 +196,7 @@ def summarize(root, config=None):
         return rounds[n]
 
     identity = {}
+    attempts = defaultdict(list)
     if config is None and (root / "config.yaml").is_file():
         config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf8"))
     v2 = config and is_v2(config) and "standalone" not in config
@@ -205,7 +206,7 @@ def summarize(root, config=None):
                         condition=config.get("condition"), seed=config["seed"], source=config.get("source", {}),
                         resolved_source=config.get("resolved_source", {}))
         last = config["rounds"] if v2 and config["method"] != "base" else state["round"]
-        first = last if config.get("reuse_v3") else int(is_v4(config) and config["method"] != "base")
+        first = last if config.get("reuse_v3") else int(paired_protocol(config) and config["method"] != "base")
         for n in range(first, last + 1):
             bucket(n)
 
@@ -223,10 +224,16 @@ def summarize(root, config=None):
                     _count(ledger, f"student.{phase}.continuation", continuation)
 
     for directory in (root / "rollouts").glob("*/"):
-        if (directory / "failure.json").exists():
-            continue
         result_path = directory / "result.json"
-        result = read(result_path) if result_path.exists() else {}
+        if config and is_v5(config):
+            if not result_path.is_file():
+                continue
+            result = read(result_path)
+            require_valid_report(result)
+        else:
+            if (directory / "failure.json").exists():
+                continue
+            result = read(result_path) if result_path.exists() else {}
         entry = None
         if result.get("phase") == "teaching":
             entry = bucket(result["round"])
@@ -237,6 +244,13 @@ def summarize(root, config=None):
             version = result.get("teacher_version")
             if status in ("passed", "failed") and version not in (None, ""):
                 entry["teacher_evolution"]["versions_used"][str(version)] += 1
+        if config and is_v5(config) and "student_success" in result:
+            attempts[result["round"]].append(result)
+            count_log(directory / "attempt", entry, "teaching")
+            for step in rows(directory / "attempt/trajectory.jsonl"):
+                if step["event"] == "decision" and step["accepted"]:
+                    actions["student"] += 1
+                    entry["behavior"]["counts"]["student"] += 1
         count_log(directory, entry, "teaching")
         for event in rows(directory / "trajectory.jsonl"):
             if event["event"] != "decision":
@@ -252,7 +266,7 @@ def summarize(root, config=None):
 
     evaluations = []
     for batch in sorted((root / "evaluations").glob("*/*/")):
-        if config and is_v4(config) and config["method"] != "ours" and batch.parent.name.startswith("dev"):
+        if config and paired_protocol(config) and config["method"] != "ours" and batch.parent.name.startswith("dev"):
             continue
         path = batch / "metrics.json"
         report = read(path) if path.exists() else None
@@ -274,10 +288,10 @@ def summarize(root, config=None):
             bucket(report["round"])["student_performance"][split] = {
                 **brief, "invalid": invalid, "metrics_path": str(path)}
         for log in batch.glob("rollouts/*/teaching_log.jsonl"):
-            if (log.parent / "failure.json").exists():
+            result_path = log.parent / "result.json"
+            if (log.parent / "failure.json").exists() and not (config and is_v5(config) and result_path.exists()):
                 continue
             trial = report
-            result_path = log.parent / "result.json"
             if trial is None and result_path.exists():
                 trial = read(result_path)
             entry = bucket(trial["round"]) if trial is not None else None
@@ -307,6 +321,10 @@ def summarize(root, config=None):
         if record.get("mode") == "unified":
             key = "unified"
             evolution["changed_slots"] = record["changed_slots"]
+            if config and is_v5(config):
+                evolution.update({k: record[k] for k in ("version_before", "version_after", "changes",
+                                  "inspections", "learning_signal", "facts", "reason")})
+                evolution["corrections"] += int(bool(record["corrections"]))
         elif record.get("retry_of"):
             key = "retries"
         else:
@@ -331,7 +349,10 @@ def summarize(root, config=None):
 
     for n, entry in rounds.items():
         teaching = entry["teaching"]
-        if n and config and (not v2 or entry["data"] or n < state["round"] or (n == state["round"] and state["stage"] != "teaching")) and (external := config.get("training", {}).get("expert_root")):
+        used_collection = (entry["data"] or n < state["round"]
+                           or n == state["round"] and state["stage"] != "teaching")
+        if (n and config and (used_collection or not (v2 or is_v5(config)))
+                and (external := config.get("training", {}).get("expert_root"))):
             path = Path(external) / f"round_{n:03}" / "collection.json"
             if path.exists():
                 info = read(path)
@@ -340,16 +361,28 @@ def summarize(root, config=None):
                 teaching_successes += teaching["demonstrations"]
                 entry["behavior"]["expert_responses"] = info["expert_responses"]
                 actions["expert"] += info["expert_responses"]
+        if config and is_v5(config) and n:
+            from rsiforteaching.workflows.improvement import teaching_stats, exposure_summary
+            if config["method"] in ("ours", "static_teaching"):
+                teaching.update(teaching_stats(attempts[n]))
+            exposure_path = root / f"checkpoints/round_{n:03}/exposure.json"
+            if exposure_path.exists():
+                records = read(exposure_path)
+                teaching.update(exposure_summary(records))
+                teaching["updated_at_zero"] = sum(0 in r["updated"]["steps"] for r in records.values())
         teaching["success_rate"] = teaching["passed"] / teaching["total"] if teaching["total"] else None
         counts = entry["behavior"]["counts"]
         total = sum(counts.values())
         entry["behavior"]["fractions"] = {key: count / total if total else None for key, count in counts.items()}
         dev = entry["student_performance"]["dev"]
         entry["complete"] = bool(dev and not dev["invalid"]) if n == 0 else round_finished(state, n)
-        if config and is_v4(config) and (n == config["rounds"] or config["method"] == "base"):
+        if config and paired_protocol(config) and (n == config["rounds"] or config["method"] == "base"):
             entry["complete"] = state["stage"] == "done" and all(
                 entry["student_performance"].get(split) and not entry["student_performance"][split]["invalid"]
                 for split in config["evaluation"]["final_splits"])
+            if is_v5(config):
+                entry["complete"] &= bool(entry["student_performance"]["test"]
+                                          and entry["student_performance"]["test"]["total"] == 500)
         if not v2 and config and config.get("evaluation", {}).get("independent_dev"):
             pools = ["dev", "official_dev"]
             if config["method"] == "base" or n == config["rounds"]:

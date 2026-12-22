@@ -1,5 +1,7 @@
 # RSIforTeaching
 
+[WebShop V5 主实验](docs/v5.md) 先让学生独立尝试，失败后由教师选择切入点。只监督成功的教师示范后缀。运行说明包括 4B 首批、共享 Expert、费用核算和 0.8B 复用。
+
 [V4 主实验](docs/v4.md) 统一 AppWorld 与 WebShop 的教学、选样、B1 续训和独立评测。包含两种尺寸、四种方法、V3 结果复用及恢复命令。
 
 [AppWorld v2 实验协议](docs/appworld-v2.md) 使用两种尺寸、八个 Run 和一套共享 Expert。入口为 `configs/experiments/appworld-v2.yaml`，默认输出在 `outputs/rsiforteaching`。九轮连续训练的组织、复用、恢复和汇总见专页。

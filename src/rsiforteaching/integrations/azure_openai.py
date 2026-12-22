@@ -155,7 +155,15 @@ def _safety_identifier():
     return hashlib.sha256(f"rsiforteaching:{user}".encode("utf-8")).hexdigest()
 
 
+def deployment_field(config, key):
+    value = config.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise RuntimeError(f"Configure teacher.{key} in --local for the Azure teacher")
+    return value
+
+
 def _client(config):
+    deployment_field(config, "base_url")
     from openai import AsyncOpenAI
 
     name = config["api_key_env"]
@@ -167,6 +175,10 @@ def _client(config):
 
 
 async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=None, clients=None, text_format=None):
+    deployment_field(config, "model")
+    root = os.getenv("RSI_GADI_AZURE_DIR")
+    if not root:
+        deployment_field(config, "base_url")
     sampling = config["sampling"]
     unsupported = [k for k, v in sampling.items() if k != "max_tokens" and v is not None]
     if unsupported:
@@ -204,7 +216,6 @@ async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=
                 items = [*prompt.input[:-1], {**user, "content": blocks}]
                 if _input_length(items, prompt.tools, encoding) + budget <= context:
                     params["input"] = items
-        root = os.getenv("RSI_GADI_AZURE_DIR")
         if root:
             from .gadi_azure import exchange
 

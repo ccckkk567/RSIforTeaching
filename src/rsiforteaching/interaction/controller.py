@@ -2,7 +2,7 @@ from rsiforteaching.data.records import Response, Selection
 
 
 def select_reply(source, reply, proposal=None, private=None):
-    author = "teacher" if source == "expert" else "student"
+    author = "teacher" if source in ("expert", "teacher_act") else "student"
     return Selection(source=source, reasoning_source=author, content_prefix_source=author,
                      tool_calls_source=author if reply.response and reply.response.tool_calls else "none",
                      accepted=reply.response if not reply.issue else None,

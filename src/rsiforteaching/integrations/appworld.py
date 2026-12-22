@@ -7,7 +7,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
-from rsiforteaching.config import is_v4, round_teaching
+from rsiforteaching.config import is_v4, is_v5, paired_protocol, round_teaching
 from rsiforteaching.teacher.appworld_v2 import frozen, select
 from rsiforteaching.data.manifests import manifest_tasks, task_order
 from rsiforteaching.data.trajectory import Trajectory
@@ -165,8 +165,8 @@ async def session(config, directory):
                 failure.add_note(f"AppWorld {stage} rc={proc.returncode}, see {directory / 'worker.log'}")
 
 
-async def trial(root, output, config, phase, n, task, checkpoint, view, *, worker_session=None):
-    uid = uuid4().hex
+async def trial(root, output, config, phase, n, task, checkpoint, view, *, worker_session=None, uid=None):
+    uid = uid or uuid4().hex
     directory = output / uid
     limits = config["teaching" if phase == "teaching" else "evaluation"]
     runner = config["benchmark"]["runner"]
@@ -174,44 +174,16 @@ async def trial(root, output, config, phase, n, task, checkpoint, view, *, worke
                   directory=str(directory), student=checkpoint, teacher_version=view["version"] if view else None)
     try:
         async with (worker_session or session)(config, directory) as worker:
-            if runner == "webshop":
-                public = await worker("start", task_id=task)
-                first = public["initial_observation"]
+            if is_v5(config) and phase == "teaching":
+                from rsiforteaching.interaction.intervention import teach
+                student = None if config["method"] == "expert_sft" else Student(config["student"], checkpoint)
+                agent = await teach(report, config, worker, student, Teacher(root, config, view, n, uid))
             else:
-                public = await worker("start", task_id=task, trial=uid, max_steps=limits["max_steps"],
-                                      command_timeout_sec=limits["command_timeout_sec"],
-                                      output_chars=config["interaction"]["tool_output_chars"])
-                report["scenario_id"] = public.pop("scenario_id")
-                if report["scenario_id"] != task.split("_")[0]:
-                    raise ValueError("Worker returned the wrong scenario")
-                if not isinstance(public["instruction"], str) or not isinstance(public["supervisor"], dict):
-                    raise ValueError("Invalid AppWorld task description")
-                first = json.dumps(public, ensure_ascii=False)
-            write(directory / "task.json", dict(task_id=task, **public, student=checkpoint,
-                  teacher_version=report["teacher_version"], memory_after=view["memory_after"] if view else None,
-                  memory_through=view["memory_through"] if view else None,
-                  memory_ids=[e["id"] for e in view["history"]] if view else []))
-            prompts = Path(config["assets"]) / "student/prompts"
-            system = "\n".join((prompts / p).read_text(encoding="utf8") for p in ("system.md", config["benchmark"]["prompt"]))
-            bound = config.get("v4_inputs") or config.get("v2_inputs")
-            if bound and system != "\n".join(bound["solver"]):
-                raise ValueError("Student instructions changed after initialization")
-            history = [dict(role="system", content=system), dict(role="user", content=first)]
-            mode = config["method"] if view else "base"
-            student = None if mode == "expert_sft" else Student(config["student"], checkpoint)
-            teacher = Teacher(root, config, view, n, uid) if view else None
-            # A context stop can precede the first decision.
-            for name in ("trajectory.jsonl", "teaching_log.jsonl"):
-                (directory / name).touch()
-            async def decide(request, *budget):
-                if budget:
-                    return await select(request, student, teacher, *budget)
-                return await choose(mode, request, student, teacher)
-
-            agent = await run_rollout(history, config, checkpoint, phase, decide, worker, Trajectory(directory))
+                agent = await text_trial(root, config, phase, n, task, checkpoint, view, worker, report, directory, limits)
             if type(agent["success"]) is not bool:
                 raise ValueError("Missing environment verdict")
-        write(directory / "agent.json", agent)
+        if not is_v5(config) or not (directory / "agent.json").exists():
+            write(directory / "agent.json", agent)
         report.update(task_success=agent["success"], status="passed" if agent["success"] else "failed", agent=agent)
         write(directory / "result.json", report)
     except (Exception, asyncio.CancelledError) as error:
@@ -220,25 +192,76 @@ async def trial(root, output, config, phase, n, task, checkpoint, view, *, worke
     return report
 
 
+async def text_trial(root, config, phase, n, task, checkpoint, view, worker, report, directory, limits):
+    runner, uid = report["runner"], report["id"]
+    if runner == "webshop":
+        public = await worker("start", task_id=task)
+        first = public["initial_observation"]
+    else:
+        public = await worker("start", task_id=task, trial=uid, max_steps=limits["max_steps"],
+                              command_timeout_sec=limits["command_timeout_sec"],
+                              output_chars=config["interaction"]["tool_output_chars"])
+        report["scenario_id"] = public.pop("scenario_id")
+        if report["scenario_id"] != task.split("_")[0]:
+            raise ValueError("Worker returned the wrong scenario")
+        if not isinstance(public["instruction"], str) or not isinstance(public["supervisor"], dict):
+            raise ValueError("Invalid AppWorld task description")
+        first = json.dumps(public, ensure_ascii=False)
+    write(directory / "task.json", dict(task_id=task, **public, student=checkpoint,
+          teacher_version=report["teacher_version"], memory_after=view["memory_after"] if view else None,
+          memory_through=view["memory_through"] if view else None,
+          memory_ids=[e["id"] for e in view["history"]] if view else []))
+    prompts = Path(config["assets"]) / "student/prompts"
+    system = ("\n".join(config["v5_inputs"]["solver"]) if is_v5(config) else
+              "\n".join((prompts / p).read_text(encoding="utf8") for p in ("system.md", config["benchmark"]["prompt"])))
+    bound = config.get("v4_inputs") or config.get("v2_inputs")
+    if bound and system != "\n".join(bound["solver"]):
+        raise ValueError("Student instructions changed after initialization")
+    history = [dict(role="system", content=system), dict(role="user", content=first)]
+    mode = config["method"] if view else "base"
+    student = None if mode == "expert_sft" else Student(config["student"], checkpoint)
+    teacher = Teacher(root, config, view, n, uid) if view else None
+    # A context stop can precede the first decision.
+    for name in ("trajectory.jsonl", "teaching_log.jsonl"):
+        (directory / name).touch()
+    async def decide(request, *budget):
+        if budget:
+            return await select(request, student, teacher, *budget)
+        return await choose(mode, request, student, teacher)
+
+    return await run_rollout(history, config, checkpoint, phase, decide, worker, Trajectory(directory))
+
+
 async def run_job(root, config, phase, round_no, learning=None, *, checkpoint=None, tasks=None, eval_dir=None):
     teaching = phase == "teaching"
     if not teaching or config["method"] != "ours":
         learning = None
     if tasks is None:
-        manifest = None if is_v4(config) else manifest_tasks(config["benchmark"], phase)
+        manifest = None if paired_protocol(config) else manifest_tasks(config["benchmark"], phase)
         tasks = task_order(manifest, config, phase, round_no)
     checkpoint = checkpoint or read(root / "state.json")["student"]
     eval_dir = eval_dir or root / "evaluations" / phase / f"{phase}-round-{round_no:03}"
     output = (root if teaching else eval_dir) / "rollouts"
+    interactive = teaching and is_v5(config) and config["method"] in ("ours", "static_teaching")
+    ids = {task: f"r{round_no:03}t{i:03}" for i, task in enumerate(tasks, 1)} if interactive else {}
     completed = {}
     for path in output.glob("*/result.json"):
         r = read(path)
         if (r["phase"], r["round"]) != (phase, round_no):
+            if path.parent.name in ids.values():
+                raise ValueError(f"Unexpected task identity at {path}")
             continue
         require_valid_report(r)
         if (r["student"] != checkpoint or r["task"] not in tasks or r["task"] in completed
                 or r["task_success"] is not (r["status"] == "passed") or r["id"] != path.parent.name):
             raise ValueError(f"Inconsistent saved result at {path}")
+        if is_v5(config):
+            if (Path(r["directory"]) != path.parent or r["agent"]["success"] is not r["task_success"]
+                    or interactive and (ids[r["task"]] != r["id"] or
+                                        r["task_success"] is not (r["student_success"] or r["demo_success"]))):
+                raise ValueError(f"Inconsistent V5 result at {path}")
+            if not teaching and r["teacher_version"] is not None:
+                raise ValueError(f"Expected independent evaluation at {path}")
         completed[r["task"]] = r
 
     index = root / "demonstrations/index.jsonl"
@@ -251,18 +274,22 @@ async def run_job(root, config, phase, round_no, learning=None, *, checkpoint=No
         async with capacity:
             if task not in completed:
                 try:
-                    completed[task] = await trial(root, output, config, phase, round_no, task, checkpoint, view, **options)
+                    trial_options = dict(options, uid=ids[task]) if interactive else options
+                    completed[task] = await trial(root, output, config, phase, round_no, task, checkpoint,
+                                                  view, **trial_options)
                 except WorkerStepError as error:
                     if error.reaped_returncode is None:
                         raise
                     failures.append(f"{error.directory} (rc={error.reaped_returncode})")
                     return
             r = completed[task]
+            if is_v5(config):
+                (output / r["id"] / "failure.json").unlink(missing_ok=True)
             if teaching and is_v4(config) and config["method"] in ("static_teaching", "ours"):
                 from rsiforteaching.workflows.v4 import select_targets
                 public, _ = task_context(r)
                 await select_targets(root, config, round_no, r, public, view["skills"]["teaching"])
-            if teaching and r["task_success"] and r["id"] not in indexed:
+            if teaching and (r["demo_success"] if interactive else r["task_success"]) and r["id"] not in indexed:
                 append(index, r)
                 indexed.add(r["id"])
             if learning:
@@ -273,7 +300,11 @@ async def run_job(root, config, phase, round_no, learning=None, *, checkpoint=No
     per_round = teaching and round_teaching(config)
     if per_round:
         learning = None
-        view = frozen(root, config["method"], round_no)
+        if is_v5(config):
+            from rsiforteaching.teacher import v5
+            view = v5.frozen(root, config, round_no)
+        else:
+            view = frozen(root, config["method"], round_no)
         if any(r["teacher_version"] != view["version"] for r in completed.values()):
             raise ValueError("Mismatched frozen teacher")
     size = config["learning"]["batch"] if teaching and not per_round else len(tasks)

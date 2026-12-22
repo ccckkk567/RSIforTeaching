@@ -2,7 +2,7 @@ import json
 import random
 from pathlib import Path
 
-from rsiforteaching.config import is_v2, is_v4
+from rsiforteaching.config import is_v2, is_v5, paired_protocol
 from rsiforteaching.evaluation.metrics import appworld_tasks
 
 
@@ -41,16 +41,20 @@ def manifest_tasks(bench, phase):
     return tasks
 
 
-def v4_prompts(config):
-    common = Path(config["teacher"]["v4_root"]) / "prompts"
+def fixed_prompts(config, version):
+    common = Path(config["teacher"][version + "_root"]) / "prompts"
     prompts = {p.stem: p.read_text(encoding="utf8") for p in common.glob("*.md")}
-    prompts["action"] = (Path(config["assets"]) / "teacher/v4/action.md").read_text(encoding="utf8")
+    prompts["action"] = (Path(config["assets"]) / f"teacher/{version}/action.md").read_text(encoding="utf8")
     return prompts
+
+
+def v4_prompts(config):
+    return fixed_prompts(config, "v4")
 
 
 def bind_v2_inputs(config, *, expert=False):
     """Pin the actual ordered IDs and fixed instructions, without reading task solutions."""
-    if is_v4(config):
+    if paired_protocol(config):
         bench = config["benchmark"]
         names = [] if config["method"] == "base" else ["train"]
         if not expert:
@@ -59,10 +63,15 @@ def bind_v2_inputs(config, *, expert=False):
             names.extend(config["evaluation"]["final_splits"])
         ids = {s: list(manifest_tasks(bench, "teaching" if s == "train" else s)) for s in names}
         assets = Path(config["assets"])
-        prompts = v4_prompts(config)
+        version = "v5" if is_v5(config) else "v4"
+        prompts = fixed_prompts(config, version)
         solver = [(assets / "student/prompts" / name).read_text(encoding="utf8")
                   for name in ("system.md", bench["prompt"])]
-        config["v4_inputs"] = dict(splits=ids, prompts=prompts, solver=solver)
+        bound = config[version + "_inputs"] = dict(splits=ids, prompts=prompts, solver=solver)
+        if is_v5(config) and config["method"] in ("static_teaching", "ours"):
+            from rsiforteaching.teacher.v5 import load_policy
+            seed = config["teacher"].get("seed_skills_dir") or Path(config["teacher"]["v5_root"]) / "policy"
+            bound["policy"] = load_policy(Path(seed), config["learning"]["policy_chars"])
         if bench["runner"] == "appworld" and "train" in ids:
             schedule = Path(bench["splits"]["train"]).with_name("schedule.json")
             schedule = json.loads(schedule.read_text(encoding="utf8"))
@@ -94,9 +103,9 @@ def bind_v2_inputs(config, *, expert=False):
 
 
 def task_order(tasks, config, phase, n):
-    if is_v4(config):
+    if paired_protocol(config):
         split = "train" if phase == "teaching" else phase
-        order = config["v4_inputs"]["splits"][split]
+        order = config["v5_inputs" if is_v5(config) else "v4_inputs"]["splits"][split]
         if config["benchmark"]["runner"] == "webshop" and split in ("train", "dev"):
             width, left = divmod(len(order), config["rounds"])
             if left or not 1 <= n <= config["rounds"]:

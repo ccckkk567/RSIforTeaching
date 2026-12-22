@@ -10,7 +10,7 @@ from pathlib import Path
 import yaml
 
 from rsiforteaching.evaluation import v2_results
-from rsiforteaching.config import is_v2, is_v4, check_ancestors, run_dir
+from rsiforteaching.config import is_v2, is_v4, is_v5, paired_protocol, check_ancestors, run_dir
 from rsiforteaching.evaluation.metrics import COST_KEYS, USAGE_FIELDS, saved_score, summarize, teacher_costs
 from rsiforteaching.state import read, write
 from rsiforteaching.workflows.sources import workflow_config
@@ -106,7 +106,8 @@ def workflow_rows(root, config):
                            **{k: entry["teacher_evolution"].get(k, 0) for k in EVOLUTION},
                            E1_path=epochs.get("E1", {}).get("hf_path"), E2_path=epochs.get("E2", {}).get("hf_path"),
                            cost_source=entry["teaching"].get("cost_source", str(root) if n else None),
-                           intervention_rate=(actions["teacher_act"] + actions["revise"]) / total if total else None,
+                           intervention_rate=(entry["teaching"].get("intervention_rate") if is_v5(config)
+                                              else (actions["teacher_act"] + actions["revise"]) / total if total else None),
                            demonstrations=entry["teaching"]["demonstrations"],
                            supervised_target_tokens=(entry["data"] or {}).get("supervised_target_tokens"),
                            teaching_total=entry["teaching"]["total"],
@@ -118,7 +119,7 @@ def workflow_rows(root, config):
                            iteration=training.get("iteration"), training_seconds=training.get("seconds")))
     costs = cost_rows(summary["teacher_costs"], root, [run_id])
     run = run_row(root, config, summary)
-    if is_v4(config):
+    if paired_protocol(config):
         run["protocol"] = config["protocol"]
     if is_v2(config):
         v2_results.decorate(summary, run, rounds, evaluations)
@@ -264,9 +265,20 @@ def collect(root, out=None):
               collected_teaching=sum(collected.values()),
               sft_rounds=sum(bool(r["E2_path"]) for r in tables["rounds"])))
     v4_runs = {r["run_id"]: r for r in tables["runs"] if is_v4(r)}
+    v5_runs = {r["run_id"]: r for r in tables["runs"] if is_v5(r)}
+    if (v4_runs or v5_runs) and "protocol" not in columns["runs"]:
+        columns["runs"] += ("protocol",)
+    if v5_runs:
+        main = [dict(row, benchmark=run["benchmark"], student=run["student"], seed=run["seed"],
+                     method=run["method"])
+                for row in tables["evaluations"]
+                if (run := v5_runs.get(row["run_id"])) and run["stage"] == "done"
+                and row["kind"] == "workflow" and row["split"] == "test" and row["total"] == 500
+                and row["source_method"] == run["method"] and row["score"] is not None
+                and row["sr_percent"] is not None
+                and row["source_round"] == run["round"] == (0 if run["method"] == "base" else 9)]
+        write(output / "v5.json", dict(main=main))
     if v4_runs:
-        if not v2:
-            columns["runs"] += ("protocol",)
         main = [dict(row, benchmark=run["benchmark"], student=run["student"], seed=run["seed"])
                 for row in tables["evaluations"]
                 if (run := v4_runs.get(row["run_id"])) and run["stage"] == "done"

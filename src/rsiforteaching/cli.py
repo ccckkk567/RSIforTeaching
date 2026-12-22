@@ -9,7 +9,7 @@ from uuid import uuid4
 import yaml
 
 from rsiforteaching.attempts import attempt
-from rsiforteaching.config import is_v2, is_v4, comparable_config, check_ancestors, load_config, merge, run_dir
+from rsiforteaching.config import is_v2, is_v5, paired_protocol, comparable_config, check_ancestors, load_config, merge, run_dir
 from rsiforteaching.data.expert import collect_expert, expert_root
 from rsiforteaching.evaluation.collect import collect, workflow_summary
 from rsiforteaching.evaluation.metrics import saved_score
@@ -127,11 +127,16 @@ async def dispatch(args):
         return await run_experiment(root, config, stage, getattr(args, "resume_training", False))
     if args.command == "evaluate":
         config = evaluation_config(args)
-        if is_v4(config):
+        if paired_protocol(config):
             from rsiforteaching.data.manifests import bind_v2_inputs
             if args.split not in config["evaluation"]["final_splits"]:
-                raise ValueError("V4 standalone evaluations are final splits only")
-            bind_v2_inputs(config)
+                raise ValueError("Paired protocol standalone evaluations are final splits only")
+            if is_v5(config) and "standalone" in config:
+                meta = config["standalone"]
+                if meta["source_round"] != (0 if meta["source_method"] == "base" else 9):
+                    raise ValueError("V5 standalone test requires Base S0 or trained S9")
+            else:
+                bind_v2_inputs(config)
         if not config["benchmark"]["splits"].get(args.split):
             raise ValueError(f"Missing configured split: {args.split}")
         root = evaluation_root(config, args.split, getattr(args, "resume_dir", None))
@@ -156,6 +161,8 @@ async def dispatch(args):
     if args.command == "collect-expert":
         return await collect_expert(config, args.round, job_runner(config))
     if origin := getattr(args, "reuse_v3", None):
+        if is_v5(config):
+            raise ValueError("WebShop V5 cannot reuse V3")
         if args.expert_root:
             raise ValueError("Choose --reuse-v3 or --expert-root")
         config["reuse_v3"] = str(Path(origin).resolve())

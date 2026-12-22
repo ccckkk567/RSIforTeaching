@@ -5,7 +5,8 @@ from pathlib import Path
 import yaml
 
 from rsiforteaching.attempts import attempt
-from rsiforteaching.config import check_ancestors, comparable_config, is_v2, is_v4, round_teaching, required, run_dir
+from rsiforteaching.config import (check_ancestors, comparable_config, is_v2, is_v4, is_v5,
+                                   paired_protocol, round_teaching, required, run_dir)
 from rsiforteaching.evaluation.v2 import behavior, expected_splits, origin as point_origin, reuse
 from rsiforteaching.data.dataset import export_sft_dataset
 from rsiforteaching.data.expert import expert_data
@@ -32,7 +33,10 @@ def initialize(root, config):
         raise ValueError("student.model_path must be an absolute HF directory")
     if config["rounds"] < 1:
         raise ValueError("rounds must be positive")
-    if config["method"] in ("ours", "static_teaching"):
+    if is_v5(config) and config["method"] in ("ours", "static_teaching"):
+        from rsiforteaching.teacher.v5 import publish
+        publish(root, 0, config["v5_inputs"]["policy"])
+    elif config["method"] in ("ours", "static_teaching"):
         seed = config.get("teacher", {}).get("seed_skills_dir")
         source = Path(seed) if seed is not None else Path(config["assets"]) / "teacher/seed/skills"
         if seed is None and round_teaching(config):
@@ -49,7 +53,7 @@ def initialize(root, config):
     (root / "config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
     skip = config.get("evaluation", {}).get("skip_r0", False)
     stage, first = ("teaching", 1) if skip else ("baseline", 0)
-    if is_v4(config):
+    if paired_protocol(config):
         stage, first = ("test", 0) if config["method"] == "base" else ("teaching", 1)
     if config.get("reuse_v3"):
         stage, first = "test", config["resolved_source"]["student"]["round"]
@@ -76,7 +80,10 @@ def open_run(config, resume):
     skip = config.get("evaluation", {}).get("skip_r0", False)
     if skip and (not is_v2(config) or config["method"] != "expert_sft" or config["evaluation"].get("shared_r0_run")):
         raise ValueError("--skip-r0 requires AppWorld v2 expert_sft without --shared-r0")
-    bind_v2_inputs(config)
+    if is_v5(config) and config.get("reuse_v3"):
+        raise ValueError("WebShop V5 cannot reuse V3")
+    if not is_v5(config):
+        bind_v2_inputs(config)
     if is_v2(config) and config["method"] != "base" and not skip:
         required(config["evaluation"], "shared_r0_run")
     if config.get("reuse_v3"):
@@ -98,6 +105,8 @@ def open_run(config, resume):
             raise ValueError(f"Run already exists: {root}. Use --resume or choose another experiment name.")
         saved = workflow_config(root)
         resolve_sources(config, saved)
+        if is_v5(config):
+            bind_v2_inputs(config)
         if scientific_config(saved) != scientific_config(config):
             raise ValueError("Resume with the saved experiment configuration")
     elif resume:
@@ -105,6 +114,8 @@ def open_run(config, resume):
     else:
         check_ancestors(root, config["output_root"])
         resolve_sources(config)
+        if is_v5(config):
+            bind_v2_inputs(config)
         initialize(root, config)
     return root
 
@@ -167,8 +178,13 @@ async def evaluate_student(root, config, split, n, checkpoint, service=None, *, 
         else:
             write(path, result)
         return result
-    if path.exists() and is_v4(config):
-        return saved_score(path, label, n, checkpoint)
+    if path.exists() and paired_protocol(config):
+        result = saved_score(path, label, n, checkpoint)
+        if is_v5(config):
+            expected = tasks if tasks is not None else config["v5_inputs"]["splits"][split]
+            if result["total"] != len(expected) or side and [r["task"] for r in result["tasks"]] != list(expected):
+                raise ValueError(f"Wrong V5 evaluation manifest at {path}")
+        return result
     if path.exists():
         result = read_evaluation(path)
         if result["student"] != checkpoint:
@@ -193,8 +209,12 @@ async def evaluate_student(root, config, split, n, checkpoint, service=None, *, 
             return prior
     if service is not None and round_teaching(config):
         await service.activate(checkpoint)
-    options = dict(checkpoint=checkpoint, tasks=tasks, eval_dir=directory) if is_v4(config) else {}
+    options = dict(checkpoint=checkpoint, tasks=tasks, eval_dir=directory) if paired_protocol(config) else {}
     reports = await run_job(root, config, split, n, **options)
+    if is_v5(config):
+        expected = tasks if tasks is not None else config["v5_inputs"]["splits"][split]
+        if [r["task"] for r in reports] != list(expected):
+            raise ValueError("Incomplete or reordered WebShop evaluation")
     result = {**evaluation(reports, checkpoint, benchmark=config["benchmark"], split=split), "split": label, "round": n}
     if is_v2(config):
         wins = Counter(r["scenario_id"] for r in reports if r["task_success"])
@@ -242,7 +262,7 @@ def advance_round(root, config, n, **fields):
 async def run_experiment(root, config, stop_after=None, resume_training=False, *, through_round=None):
     with attempt(root, config):
         for path in root.glob("evaluations/*/*/metrics.json"):
-            if is_v4(config) and config["method"] != "ours" and path.parents[1].name.startswith("dev"):
+            if paired_protocol(config) and config["method"] != "ours" and path.parents[1].name.startswith("dev"):
                 continue
             read_evaluation(path)
         for path in root.glob("rollouts/*/result.json"):
@@ -253,7 +273,7 @@ async def run_experiment(root, config, stop_after=None, resume_training=False, *
 
 async def _run_stages(root, config, stop_after, resume_training, reporter, through_round=None):
     service = StudentService(root, config)
-    v4 = is_v4(config)
+    paired = paired_protocol(config)
     frozen = round_teaching(config)
     try:
         while True:
@@ -306,11 +326,11 @@ async def _run_stages(root, config, stop_after, resume_training, reporter, throu
                 checkpoint = read(checkpoint_path)["inference_model_path"]
                 if not frozen:
                     await service.activate(checkpoint)
-                if v4 and state["method"] != "ours":
+                if paired and state["method"] != "ours":
                     advance_round(root, config, n, student=checkpoint)
                     publish_ready = True
                 else:
-                    update(root, student=checkpoint, stage="feedback" if v4 else "dev")
+                    update(root, student=checkpoint, stage="feedback" if paired else "dev")
             elif stage == "dev":
                 splits = expected_splits(config, n) if is_v2(config) else (["dev", "official_dev"] if dual else ["dev"])
                 for split in splits:
@@ -325,15 +345,20 @@ async def _run_stages(root, config, stop_after, resume_training, reporter, throu
                     advance_round(root, config, n, previous_dev=n if "dev" in splits else state["previous_dev"])
                     publish_ready = True
             elif stage == "feedback" and frozen:
-                from rsiforteaching.workflows.appworld_v2 import learn
-                previous = state["previous_dev"]
+                replay = False
+                if is_v5(config):
+                    from rsiforteaching.workflows.improvement import event_path, learn
+                    replay = event_path(root, n).exists()
+                else:
+                    from rsiforteaching.workflows.appworld_v2 import learn
+                previous = 0 if is_v5(config) else state["previous_dev"]
                 pair = None
-                if v4:
+                if paired and not replay:
                     from rsiforteaching.workflows.v4 import round_feedback
                     pair = await round_feedback(root, config, n, read(checkpoint_path), previous,
                                                 evaluate_student, service)
                 await learn(root, config, n, pair=pair)
-                advance_round(root, config, n, previous_dev=previous if v4 and not pair else n)
+                advance_round(root, config, n, previous_dev=previous if paired and not pair else n)
                 publish_ready = True
             elif stage == "feedback":
                 def dev(i):

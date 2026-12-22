@@ -23,6 +23,27 @@ def native_action(answer):
     return action(answer.content)
 
 
+async def restore(worker, task, history, prefix, config):
+    """Reset the leased browser and verify every retained public boundary."""
+    from rsiforteaching.data.records import Response
+    from rsiforteaching.interaction.appworld_rollout import append_observation
+    from rsiforteaching.student.harness import visible_output
+
+    initial = await worker("start", task_id=task)
+    if initial["initial_observation"] != history[1]["content"]:
+        raise RuntimeError("Changed initial WebShop observation during replay")
+    for i, step in enumerate(prefix):
+        if step["step"] != i or not step["executed"] or step["completed"]:
+            raise ValueError("Cannot replay an incomplete or terminal prefix")
+        answer = Response(content=step["content"])
+        result = await worker("step", action=native_action(answer))
+        output = visible_output(result["observation"], config["interaction"]["tool_output_chars"],
+                                original_chars=result.get("original_chars"))
+        if result["completed"] is not False or output != step["observation"]:
+            raise RuntimeError(f"WebShop replay diverged at decision {i}")
+        append_observation(history, answer, output)
+
+
 def product_ids(texts):
     pattern = re.compile(r"\b(?=[A-Z0-9]{10}\b)(?=[A-Z0-9]*\d)[A-Z0-9]{10}\b", re.I)
     return {item for text in texts for item in pattern.findall(text)}

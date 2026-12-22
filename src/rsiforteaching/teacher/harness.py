@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from rsiforteaching.config import is_v2, round_teaching
+from rsiforteaching.config import is_v2, is_v5, round_teaching
 from rsiforteaching.attempts import current_attempt, utc_now
 from rsiforteaching.data.records import Response
 from rsiforteaching.integrations.teacher_provider import generate
@@ -109,7 +109,7 @@ class Teacher:
         log = {"stage": stage, "reasoning_effort": config.get("reasoning", {}).get("effort"),
                "purpose": purpose, "version": self.view["version"], "time": utc_now(),
                "attempt_id": directory.name, "round": self.round, "source_id": self.source_id,
-               "provider": config.get("provider", "tinker"), "deployment": config["model"],
+               "provider": config.get("provider", "tinker"), "deployment": config.get("model"),
                "max_tokens": config["sampling"]["max_tokens"], "usage": {}}
         if phase:
             log["phase"] = phase
@@ -120,7 +120,7 @@ class Teacher:
         start = time.monotonic()
         try:
             reply = await generate(config, messages, tools, **options)
-            if purpose == "expert" and self.explicit and not reply.issue:
+            if purpose in ("expert", "demonstration") and self.explicit and not reply.issue:
                 try:
                     if options.get("text_format") is not None:
                         if round_teaching(self.config):
@@ -130,7 +130,9 @@ class Teacher:
                         reply.response = expert_response(reply.response)
                     validate_demonstration(reply.response, tools, self.runner)
                 except ValueError as error:
-                    reply.response, reply.issue, reply.issue_kind = None, str(error), "format"
+                    if not is_v5(self.config):
+                        reply.response = None
+                    reply.issue, reply.issue_kind = str(error), "format"
             log.update(usage=dict(reply.usage), issue=reply.issue, issue_kind=reply.issue_kind)
             reply.usage.pop("cache_write_tokens", None)
         except Exception as error:

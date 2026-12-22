@@ -1,0 +1,82 @@
+includes:
+  - defaults.yaml
+  - ../models/qwen3.5-4B.yaml
+  - ../benchmarks/webshop.yaml
+  - ../training/full-sft.yaml
+name: v5
+protocol: webshop_v5
+method: ours
+seed: 42
+rounds: 9
+assets: ../../harnesses/webshop
+output_root: ../../outputs
+benchmark:
+  prompt: webshop-v5.md
+  observation_mode: text_rich
+  world_seed: 42
+  data:
+    seed: 42
+    counts: {train: 1350, dev: 900, test: 500}
+  splits:
+    train: "$WEBSHOP_ROOT/splits/v5/train.txt"
+    dev: "$WEBSHOP_ROOT/splits/v5/feedback.txt"
+    test: "$WEBSHOP_ROOT/splits/v5/test.txt"
+student:
+  enable_thinking: true
+  preserve_history_cot: false
+  context_length: 65536
+  generation: {max_tokens: 2048, temperature: 0.6, top_p: 0.95, top_k: 20, presence_penalty: 0}
+teacher:
+  v5_root: harnesses/teacher/v5
+  provider: azure_responses
+  model: null
+  base_url: null
+  api_key_env: AZURE_OPENAI_API_KEY
+  task_reasoning: explicit
+  expert_format: json_schema
+  prompt_cache: ordered
+  reasoning: {effort: medium}
+  context_length: 262144
+  budget_safety_tokens: 4096
+  sampling: {max_tokens: 16384, temperature: null, top_p: null}
+  timeout_sec: 180
+  max_retries: 3
+  stages:
+    intervention: {effort: medium, max_tokens: 4096}
+    demonstration: {effort: medium, max_tokens: 8192}
+    expert: {effort: medium, max_tokens: 8192}
+    self_improvement: {effort: high, max_tokens: 16384}
+teaching: {max_steps: 15, concurrency: 4, timeout_sec: 3600, command_timeout_sec: 60}
+evaluation:
+  max_steps: 15
+  concurrency: 16
+  timeout_sec: 3600
+  command_timeout_sec: 60
+  independent_dev: false
+  official_dev_rounds: []
+  final_splits: [test]
+  run_test: true
+interaction: {format_corrections: 0}
+learning:
+  batch: 150
+  policy_chars: 1500
+  max_inspections: 10
+training:
+  mode: b1
+  pool: round
+  epochs: 1
+  batch: 16
+  micro_batch_size: 1
+  sequence_length: 65536
+  bf16: true
+  optimizer: adam
+  lr: 5.0e-6
+  min_lr: 1.0e-6
+  lr_decay_style: constant
+  lr_warmup_iters: 3
+  lr_warmup_fraction: null
+  weight_decay: 0.1
+  adam_beta1: 0.9
+  adam_beta2: 0.98
+  clip_grad: 1.0
+  save_interval: round

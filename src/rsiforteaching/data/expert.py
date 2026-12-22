@@ -1,5 +1,5 @@
 """Shared expert collections have no StudentService or training state."""
-from rsiforteaching.config import comparable_config, is_v2, is_v4, round_teaching
+from rsiforteaching.config import comparable_config, is_v2, is_v5, paired_protocol, round_teaching
 from pathlib import Path
 
 import yaml
@@ -17,7 +17,7 @@ def expert_protocol(config):
 
 def expert_root(config):
     base = Path(config["output_root"]) / "_expert" / config["benchmark"]["name"]
-    if config.get("protocol") == "appworld_v3" or is_v4(config):
+    if config.get("protocol") == "appworld_v3" or paired_protocol(config):
         base = base.with_name(expert_protocol(config))
     fmt = config["teacher"].get("expert_format")
     if fmt is not None:
@@ -28,7 +28,7 @@ def expert_root(config):
 
 
 def ordered_tasks(config, n):
-    manifest = None if is_v4(config) else manifest_tasks(config["benchmark"], "teaching")
+    manifest = None if paired_protocol(config) else manifest_tasks(config["benchmark"], "teaching")
     return task_order(manifest, config, "teaching", n)
 
 
@@ -102,16 +102,25 @@ def expert_data(config, n):
         raise ValueError(f"Wrong Expert protocol: {root}")
     if round_teaching(config) and info.get("expert_format") != "json_schema":
         raise ValueError(f"Wrong expert origin or format: {root}")
-    if is_v4(config):
+    if paired_protocol(config):
         saved = yaml.safe_load((root / "config.yaml").read_text(encoding="utf8"))
-        bound = saved.get("v2_inputs") or saved["v4_inputs"]
+        inputs = "v5_inputs" if is_v5(config) else "v4_inputs"
+        bound = saved.get("v2_inputs") or saved[inputs]
+        if is_v5(config) and (
+                not (config["teacher"].get("model") or "").strip()
+                or bound["splits"]["train"] != config[inputs]["splits"]["train"]
+                or any(saved["benchmark"][k] != config["benchmark"][k] for k in ("world_seed", "observation_mode"))
+                or saved["interaction"]["tool_output_chars"] != config["interaction"]["tool_output_chars"]
+                or saved["teacher"]["sampling"] != config["teacher"]["sampling"]
+                or any(bound["prompts"][k] != config[inputs]["prompts"][k] for k in ("expert", "action"))):
+            raise ValueError(f"Incompatible V5 Expert source or missing --local teacher.model: {root}")
         if (saved["protocol"] != info["protocol"] or saved["student"]["variant"] != "qwen3.5-4B"
                 or saved["benchmark"]["version"] != config["benchmark"]["version"]
-                or bound["solver"] != config["v4_inputs"]["solver"]
+                or bound["solver"] != config[inputs]["solver"]
                 or saved["teacher"]["model"] != config["teacher"]["model"]
                 or saved["teacher"]["provider"] != config["teacher"]["provider"]
                 or (info["protocol"] == "webshop_v4" and any(
-                    bound["prompts"][key] != config["v4_inputs"]["prompts"][key]
+                    bound["prompts"][key] != config[inputs]["prompts"][key]
                     for key in ("expert_json", "action")))
                 or saved["teacher"]["stages"]["expert"] != config["teacher"]["stages"]["expert"]
                 or saved["teaching"]["max_steps"] != config["teaching"]["max_steps"]):
