@@ -76,6 +76,7 @@ if [[ ${job[6]} == harbor ]]; then
     export APPTAINER_TMPDIR="$RSI_SANDBOX_ROOT/build-tmp"
     mkdir -- "$APPTAINER_TMPDIR"
 fi
+local_shop=
 cleanup() {
     local rc=$?
     trap - EXIT
@@ -83,11 +84,23 @@ cleanup() {
     if [[ ${job[6]} == harbor ]]; then
         rm -rf -- "$RSI_SANDBOX_ROOT" || { (( rc != 0 )) || rc=1; }
     fi
+    if [[ -n $local_shop ]]; then
+        rm -rf -- "$local_shop" || { (( rc != 0 )) || rc=1; }
+    fi
     exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
+if [[ $RSI_RUNNER == webshop && $1 != train && $1 != export-sft ]]; then
+    upstream="$WEBSHOP_ROOT/upstream"
+    local_shop=$(mktemp -d "/tmp/rsi-ws-$SLURM_JOB_ID.XXXXXXXX")
+    mkdir "$local_shop/search_engine"
+    cp -r "$upstream/web_agent_site" "$local_shop/"
+    ln -s "$upstream/data" "$local_shop/data"
+    cp -r "$upstream/search_engine/indexes" "$local_shop/search_engine/"
+    export PYTHONPATH="$local_shop:$PYTHONPATH"
+fi
 if [[ $1 == check ]]; then
     while [[ $1 != -- ]]; do shift; done
     shift

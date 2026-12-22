@@ -1,4 +1,4 @@
-"""Native WebShop text actions and one resident environment per serial worker."""
+"""Native WebShop text actions and concurrent sessions on one resident server."""
 import asyncio
 import json
 import os
@@ -29,13 +29,13 @@ def product_ids(texts):
 
 
 @asynccontextmanager
-async def worker(config, slot):
+async def worker(config):
     bench = config["benchmark"]
     script = Path(config["project"]) / "scripts/webshop/v4_environment.py"
     # Keep solver/teacher credentials outside the native environment.
     env = {k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LD_LIBRARY_PATH", "JAVA_HOME",
                                      "PYTHONPATH", "TMPDIR", "CLASSPATH") if k in os.environ}
-    with (current_attempt.get() / f"webshop-{slot}.log").open("ab") as log:
+    with (current_attempt.get() / "webshop.log").open("ab") as log:
         proc = await asyncio.create_subprocess_exec(
             os.environ.get("WEBSHOP_PYTHON", sys.executable), "-u", str(script),
             str(bench["world_seed"]), bench["observation_mode"], env=env,
@@ -43,8 +43,13 @@ async def worker(config, slot):
 
         async def request(op, **kwargs):
             proc.stdin.write((json.dumps(dict(op=op, **kwargs)) + "\n").encode())
-            await proc.stdin.drain()
-            line = await proc.stdout.readline()
+            try:
+                await proc.stdin.drain()
+                line = await proc.stdout.readline()
+            except asyncio.CancelledError:
+                # An unread reply must never be delivered to another browser.
+                proc.stdin.close()
+                raise
             if not line:
                 raise RuntimeError(f"WebShop worker exited during {op}, see {log.name}")
             return json.loads(line)
@@ -61,19 +66,27 @@ async def worker(config, slot):
 
 
 def pool(size, stack):
-    """Lease a process exclusively through reset, all actions and scoring."""
+    """Lease a browser per rollout. Only native request/reply pairs serialize."""
     slots = asyncio.Queue()
     for i in range(size):
-        slots.put_nowait((i, None))
+        slots.put_nowait(i)
+    rpc = asyncio.Lock()
+    channel = None
 
     @asynccontextmanager
     async def session(config, directory):
-        i, request = await slots.get()
+        slot = await slots.get()
+
+        async def request(op, **kwargs):
+            nonlocal channel
+            async with rpc:
+                if channel is None:
+                    channel = await stack.enter_async_context(worker(config))
+                return await channel(op, slot=slot, **kwargs)
+
         try:
-            if request is None:
-                request = await stack.enter_async_context(worker(config, i))
             yield request
         finally:
-            slots.put_nowait((i, request))
+            slots.put_nowait(slot)
 
     return session

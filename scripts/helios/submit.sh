@@ -23,17 +23,22 @@ done
 [[ $wall =~ ^([0-9]{1,2}):([0-5][0-9]):([0-5][0-9])$ ]] &&
     (( 10#${BASH_REMATCH[1]}*3600 + 10#${BASH_REMATCH[2]}*60 + 10#${BASH_REMATCH[3]} <= 48*3600 )) &&
     [[ ! $wall =~ ^0+:00:00$ ]] || { echo 'Use walltime H[H]:MM:SS up to 48:00:00' >&2; exit 2; }
-"$RSI_CPU_VENV/bin/python" "$RSI_REPO/scripts/helios/job-config.py" "$@" >/dev/null
+export WEBSHOP_ROOT=${WEBSHOP_ROOT:-$RSI_GROUP/webshop-v4}
+fields=$("$RSI_CPU_VENV/bin/python" "$RSI_REPO/scripts/helios/job-config.py" "$@")
+mapfile -t job <<< "$fields"
 logs="$RSI_DATA/logs/helios"
 mkdir -p -- "$logs"
 vars=RSI_ROOT,RSI_REPO,RSI_GROUP,RSI_DATA,RSI_CPU_VENV,RSI_ARM_SIF,RSI_ARM_ENV,RSI_MEGATRON,RSI_GPU_COUNT,RSI_GPU_CORES,RSI_GPU_MEM
-if [[ -n ${APPWORLD_ROOT:-} ]]; then
+if [[ ${job[6]} == webshop ]]; then
+    export WEBSHOP_PYTHON=${WEBSHOP_PYTHON:-$WEBSHOP_ROOT/webshop-python}
+    vars+=,WEBSHOP_ROOT,WEBSHOP_PYTHON
+elif [[ -n ${APPWORLD_ROOT:-} ]]; then
     : "${WORK:?Source configs/local/runtime.sh}" "${IMAGE:?Missing AppWorld SIF}"
     export WORK IMAGE APPWORLD_ROOT
     export TIKTOKEN_CACHE_DIR="$WORK/data/tiktoken"
-    vars+=,WORK,IMAGE,APPWORLD_ROOT,TIKTOKEN_CACHE_DIR
+    vars+=,WORK,IMAGE,APPWORLD_ROOT
 fi
-for name in ALFWORLD_DATA RSI_CREDENTIALS_FILE HF_TOKEN TINKER_API_KEY SWANLAB_API_KEY; do
+for name in TIKTOKEN_CACHE_DIR ALFWORLD_DATA RSI_CREDENTIALS_FILE HF_TOKEN TINKER_API_KEY SWANLAB_API_KEY; do
     [[ ! -v $name ]] || vars+=",$name"
 done
 dependency=()
