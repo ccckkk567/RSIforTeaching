@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
+from rsiforteaching.attempts import current_attempt
 from rsiforteaching.config import load_config
 from rsiforteaching.data.records import Request
 from rsiforteaching.integrations.inference import Student, student_connection
@@ -20,6 +21,9 @@ class HeliosConnectionTest(unittest.IsolatedAsyncioTestCase):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
+        self.attempt = self.root / "logs/attempts/test"
+        self.attempt.mkdir(parents=True)
+        self.addCleanup(current_attempt.reset, current_attempt.set(self.attempt))
         entry = Path(__file__).resolve().parents[1] / "configs/experiments/swebench-0.8B.yaml"
         self.config = load_config(entry, method="base")
         self.student = self.config["student"]
@@ -86,7 +90,7 @@ class HeliosConnectionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("--api-key" in args, dynamic)
                 if dynamic:
                     self.assertEqual(args[args.index("--api-key") + 1], self.key)
-                    log = (self.root / "logs/inference.log").read_bytes()
+                    log = (self.attempt / "inference.log").read_bytes()
                     self.assertNotIn(self.key.encode(), log)
                     self.assertIn(b"[REDACTED]", log)
                 self.assertEqual((await Student(student).generate(request)).response.content, "hi")

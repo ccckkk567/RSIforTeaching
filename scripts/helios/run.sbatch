@@ -3,9 +3,30 @@ set -euo pipefail
 set +x
 export PYTHONPATH="$RSI_REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 umask 077
-[[ $(uname -m) == x86_64 ]] || { echo 'Expected x86_64 CPU component' >&2; exit 1; }
-source "$RSI_REPO/scripts/helios/cpu-modules.sh"
-source "$RSI_CPU_VENV/bin/activate"
+if [[ ${RSI_WEBSHOP_ARM:-} ]]; then
+    [[ $(uname -m) == aarch64 && -z ${SLURM_JOB_ID_HET_GROUP_1:-} && $SLURM_JOB_NUM_NODES == 1 ]]
+    export PATH="$RSI_WEBSHOP_ARM/control/bin:/net/slurm/releases/production.el9.aarch64/bin:/usr/local/bin:/usr/bin:/bin"
+    export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
+    export JAVA_HOME=/net/software/aarch64/el9/Java/11.0.20
+    export LD_LIBRARY_PATH="$JAVA_HOME/lib/server"
+    [[ -x $RSI_WEBSHOP_ARM/control/bin/python && -x $RSI_WEBSHOP_ARM/3.10/bin/python ]]
+    # The native worker receives a restricted environment. Preserve only its runtime paths.
+    arm_tmp=$(mktemp -d "/tmp/rsi-webshop-$SLURM_JOB_ID.XXXXXXXX")
+    trap 'rm -rf -- "$arm_tmp"' EXIT
+    export WEBSHOP_PYTHON="$arm_tmp/python"
+    {
+        echo '#!/bin/bash'
+        printf 'export PATH=%q NLTK_DATA=%q JAVA_TOOL_OPTIONS=-Xmx4g\n' \
+            "$JAVA_HOME/bin:$RSI_WEBSHOP_ARM/3.10/bin:/usr/bin:/bin" "$WEBSHOP_ROOT/nltk_data"
+        echo 'export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1'
+        printf 'exec %q "$@"\n' "$RSI_WEBSHOP_ARM/3.10/bin/python"
+    } > "$WEBSHOP_PYTHON"
+    chmod 700 "$WEBSHOP_PYTHON"
+else
+    [[ $(uname -m) == x86_64 ]] || { echo 'Expected x86_64 CPU component' >&2; exit 1; }
+    source "$RSI_REPO/scripts/helios/cpu-modules.sh"
+    source "$RSI_CPU_VENV/bin/activate"
+fi
 export PATH="$RSI_REPO/scripts/helios/bin:$PATH"
 if [[ -n ${RSI_CREDENTIALS_FILE:-} ]]; then
     set -a
@@ -16,6 +37,18 @@ fi
 for var in ${!APPTAINERENV_@} ${!SINGULARITYENV_@} APPTAINER_BIND APPTAINER_BINDPATH SINGULARITY_BIND SINGULARITY_BINDPATH; do
     unset "$var"
 done
+if [[ $1 == collect-expert && ${RSI_WEBSHOP_ARM:-} ]]; then
+    [[ ${@: -2:1} == --round && ${!#} =~ ^[123]$ ]]
+    expert=$(python -m rsiforteaching.cli expert-path "${@:2:$#-3}" --method expert_sft)
+    printf -v collection '%s/round_%03d' "$expert" "${!#}"
+    mkdir -p "$collection"
+    exec 8>"$collection/.helios.lock"
+    flock -n 8 || exit 1
+    [[ ! -f "$collection/collection.json" ]] || exit 0
+    export PYTHONPATH="$PYTHONPATH:$WEBSHOP_ROOT/upstream"
+    python -u -m rsiforteaching.cli "$@"
+    exit 0
+fi
 fields=$(python "$RSI_REPO/scripts/helios/job-config.py" "$@")
 mapfile -t job <<< "$fields"
 if [[ ${job[6]} == harbor ]]; then
@@ -37,9 +70,16 @@ if [[ $1 == evaluate-round ]]; then
     set -- evaluate --source-run "$RSI_RUN_ROOT" "$@"
     unset RSI_PREDECESSOR
 fi
-export RSI_GPU_COMPONENT=${SLURM_JOB_ID_HET_GROUP_1:?Missing GPU component job ID}
+if [[ ${RSI_WEBSHOP_ARM:-} ]]; then
+    [[ $RSI_RUNNER == webshop && $1 == run ]]
+    export RSI_GPU_COMPONENT=$SLURM_JOB_ID
+    nodes=127.0.0.1
+    if [[ -f $RSI_RUN_ROOT/state.json ]]; then set -- "$@" --resume-if-exists; fi
+else
+    export RSI_GPU_COMPONENT=${SLURM_JOB_ID_HET_GROUP_1:?Missing GPU component job ID}
+    nodes=$(scontrol show hostnames "${SLURM_JOB_NODELIST_HET_GROUP_1:?Missing GPU component nodes}")
+fi
 [[ $RSI_GPU_COMPONENT =~ ^[0-9]+$ ]] || { echo 'Invalid GPU component ID' >&2; exit 1; }
-nodes=$(scontrol show hostnames "${SLURM_JOB_NODELIST_HET_GROUP_1:?Missing GPU component nodes}")
 [[ -n $nodes && $nodes != *$'\n'* ]] || { echo 'Expected exactly one GPU node' >&2; exit 1; }
 export RSI_STUDENT_API_URL="http://$nodes:$(python -c 'import secrets; print(20000 + secrets.randbelow(30000))')/v1"
 RSI_STUDENT_API_KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')
@@ -94,6 +134,7 @@ cleanup() {
     if [[ -n $local_shop ]]; then
         rm -rf -- "$local_shop" || { (( rc != 0 )) || rc=1; }
     fi
+    if [[ -n ${RSI_WEBSHOP_ARM:-} ]]; then rm -rf -- "$arm_tmp"; fi
     exit "$rc"
 }
 trap cleanup EXIT
