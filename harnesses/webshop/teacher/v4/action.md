@@ -1,0 +1,1 @@
+In a replacement or expert response, content must contain exactly one native text action, search[query] or click[label], following the interface available in the current observation. Keep the task-facing explanation in its separate field. Do not include surrounding Markdown, action prefixes or literal thinking tags in either field.

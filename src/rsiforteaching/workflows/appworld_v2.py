@@ -6,8 +6,12 @@ from copy import deepcopy
 from pathlib import Path
 
 from rsiforteaching.attempts import current_attempt
+from rsiforteaching.config import is_v4
+from rsiforteaching.teacher import v4_requests
+from rsiforteaching.teacher.v4_formats import FORMATS as V4_FORMATS
 from rsiforteaching.data.expert import ordered_tasks
 from rsiforteaching.evaluation.v2 import behavior, metrics_path
+from rsiforteaching.integrations.appworld import task_context
 from rsiforteaching.integrations.b1 import empty_exposure, published
 from rsiforteaching.state import append, read, rows, update, write
 from rsiforteaching.teacher.appworld_v2 import decode, prompt, skill
@@ -71,28 +75,37 @@ def fitted(body, chat, ref):
 
 
 async def ask(root, cfg, n, ref, stage, body, *, pending_log=None):
-    teacher = Teacher(root, cfg, {"version": n-1}, n, f"R{n:02}.{ref}")
+    v4 = is_v4(cfg)
+    version = 0 if v4 and cfg["method"] == "static_teaching" else n - 1
+    teacher = Teacher(root, cfg, {"version": version}, n, f"R{n:02}.{ref}")
     cohort = stage.endswith("_cohort")
     purpose = "reflection" if cohort else stage
     name = "cohort_reflection" if cohort else "unified_evolution" if stage == "evolution" else stage
     system = prompt(cfg, "base", purpose)
     if "allowed_refs" in body:
         system += "\nUse exact strings from allowed_refs for all evidence references. Cite cards by ref alone."
-    if "open_change_ids" in body:
+    if not v4 and "open_change_ids" in body:
         system += ("\nReview each open_change_ids entry exactly once. Both inconclusive and "
                    "continue_monitoring stay open. Only supported or refuted close a change.")
 
-    def chat(data):
-        return [dict(role="system", content=system), dict(role="user", content=serialize(data))]
+    formats = V4_FORMATS if v4 else FORMATS
+    encode = v4_requests.compact if v4 else serialize
 
-    adapt = fitted(body, chat, teacher.source_id) if stage.endswith("_diagnosis") else None
-    reply = await teacher.call(purpose, chat(body), kind=stage, text_format=FORMATS[name],
-                               adapt_prompt=adapt, pending_log=pending_log)
+    def chat(data):
+        return [dict(role="system", content=system), dict(role="user", content=encode(data))]
+
+    has_timeline = stage.endswith("_diagnosis") or stage == "learning_selection"
+    if v4 and stage == "learning_diagnosis":
+        body = v4_requests.paired_view(body)
+    adapt = fitted(body, chat, teacher.source_id) if has_timeline else None
+    cuts = () if v4 and teacher.prompt_cache == "explicit" else None
+    reply = await teacher.call(purpose, chat(body), kind=stage, text_format=formats[name],
+                               cache_cuts=cuts, adapt_prompt=adapt, pending_log=pending_log)
     if reply.issue_kind in ("context_limit", "refusal", "generation_limit"):
         raise RuntimeError(f"{teacher.source_id}: {reply.issue}")
     if reply.issue:
         raise ValueError("Expected a complete JSON object matching the requested schema")
-    return decode(reply, name)
+    return decode(reply, name, formats)
 
 
 class InvalidEvidence(ValueError):
@@ -162,7 +175,8 @@ def transferable(value, secrets=(), *, task_ids=()):
 
 
 def known_tasks(cfg):
-    splits = cfg.get("v2_inputs", {}).get("splits", {})
+    inputs = cfg.get("v4_inputs") or cfg.get("v2_inputs", {})
+    splits = inputs.get("splits", {})
     return {t.casefold() for key in ("train", "dev") for t in splits.get(key, [])}
 
 
@@ -173,21 +187,27 @@ def transition(a, b):
 async def diagnose(root, cfg, n, ref, scenario, report, previous=None):
     teaching = previous is None
     stage = "teaching_diagnosis" if teaching else "learning_diagnosis"
-    task = read(Path(report["directory"]) / "task.json")
-    public = task["supervisor"]
-    body = dict(task_instruction=task["instruction"], public_context=dict(supervisor=public))
+    body, secrets = task_context(report)
     after = timeline(report, teaching)
-    card = dict(ref=ref, scenario_ref=scenario)
+    card = dict(ref=ref)
+    if scenario:
+        card["scenario_ref"] = scenario
     if teaching:
         body.update(after)
-        card.update(outcome=after["outcome"], observed_stats=behavior([report]))
+        card.update(outcome=after["outcome"])
     else:
         body.update(before=timeline(previous, False), after=after)
-        card.update(transition=transition(previous["task_success"], report["task_success"]),
-                    observed_stats=dict(before=feedback_stats([previous]), after=feedback_stats([report])))
+        card.update(transition=transition(previous["task_success"], report["task_success"]))
+    if not is_v4(cfg):
+        card["observed_stats"] = behavior([report]) if teaching else dict(
+            before=feedback_stats([previous]), after=feedback_stats([report]))
+
+    if report.get("runner") == "webshop":
+        from rsiforteaching.integrations.webshop import product_ids
+        secrets = product_ids(text_values(body))
+
     def check(facts):
-        full_name = " ".join(str(public.get(k) or "") for k in ("first_name", "last_name")).strip()
-        transferable(facts, [*public.values(), full_name, report["task"]], task_ids=known_tasks(cfg))
+        transferable(facts, secrets, task_ids=known_tasks(cfg))
         for anchor in facts.get("key_turning_points", facts.get("evidence_steps", [])):
             track = body if teaching else body[anchor["run"]]
             if anchor["step"] not in {s["step"] for s in track["timeline"]}:
@@ -195,6 +215,13 @@ async def diagnose(root, cfg, n, ref, scenario, report, previous=None):
         return {**card, **facts}
 
     result, _ = await checked_call(root, cfg, n, ref, stage, body, check)
+    if teaching and is_v4(cfg):
+        intent = read(Path(report["directory"]) / "learning_selection.json")["rationale"]
+        if intent:
+            for value in secrets:
+                if isinstance(value, str) and value.strip():
+                    intent = re.sub(r"(?<!\w)" + re.escape(value) + r"(?!\w)", "[private]", intent, flags=re.I)
+        result["selection_intent"] = intent
     return result
 
 
@@ -223,7 +250,7 @@ def refs_ok(refs, allowed, *, required=True, cards=()):
     normalized = []
     for ref in refs:
         ref = ref.strip()
-        anchor = re.fullmatch(r"([TF]\d{2})\s+step\s+(\d{1,2})", ref, re.I)
+        anchor = re.fullmatch(r"([TF]\d+)\s+step\s+(\d+)", ref, re.I)
         if anchor:
             key = anchor[1].upper()
             card = next((c for c in cards if c["ref"] == key), {})
@@ -240,18 +267,26 @@ def refs_ok(refs, allowed, *, required=True, cards=()):
     refs[:] = normalized
 
 
-def check_patterns(result, kind, metrics, cards, allowed, task_ids):
+def check_patterns(result, kind, metrics, cards, allowed, task_ids, *, v4=False):
     transferable(result, task_ids=task_ids)
     if len(result["patterns"]) > 5:
         raise ValueError(f"{kind}: expected at most five patterns")
-    scenarios = {x["ref"]: x["scenario_ref"] for x in cards}
+    scenarios = {x["ref"]: x.get("scenario_ref") for x in cards}
     for i, pattern in enumerate(result["patterns"], 1):
+        if v4 and pattern["pattern"].strip().casefold() in ("", "unused"):
+            raise ValueError(f"Give pattern {i} a descriptive title or omit the unused entry")
         pattern["ref"] = f"{kind}.{i}"
         for key, label in (("evidence_refs", "support"), ("counter_evidence_refs", "counter")):
             refs_ok(pattern[key], allowed, required=label == "support", cards=cards)
             ids = set(pattern[key]) & scenarios.keys()
-            pattern[label] = dict(tasks=len(ids), scenarios=len({scenarios[r] for r in ids}))
-        denoms = {k: metrics[k + "_counts"][1] for k in pattern["evidence_refs"] if k + "_counts" in metrics}
+            pattern[label] = dict(tasks=len(ids))
+            if any(scenarios.values()):
+                pattern[label]["scenarios"] = len({scenarios[r] for r in ids})
+        denoms = {}
+        for ref in pattern["evidence_refs"]:
+            key = ref if ref.endswith("_counts") else ref + "_counts"
+            if isinstance(metrics.get(key), list):
+                denoms[ref] = metrics[key][1]
         for k in pattern["evidence_refs"]:
             if k.endswith(".error_after_error_rate"):
                 field = k.removesuffix("error_after_error_rate") + "errors_with_next_tasks"
@@ -261,7 +296,7 @@ def check_patterns(result, kind, metrics, cards, allowed, task_ids):
     return result
 
 
-async def cohort(root, cfg, n, directory, kind, metrics, cards):
+async def cohort(root, cfg, n, directory, kind, metrics, cards, *, signals=None):
     path = directory / f"{kind}.json"
     if path.exists():
         return read(path)
@@ -269,8 +304,11 @@ async def cohort(root, cfg, n, directory, kind, metrics, cards):
     allowed = paths.keys() | {c["ref"] for c in cards}
     body = dict(kind=kind, skills=dict(reflection=skill(root, n-1, "reflection")), metrics=metrics,
                 cards=cards, allowed_refs=sorted(allowed))
+    if signals:
+        body["open_teaching_signals"] = signals
     result, _ = await checked_call(root, cfg, n, kind, kind, body,
-                                   lambda raw: check_patterns(raw, kind, paths, cards, allowed, known_tasks(cfg)))
+                                   lambda raw: check_patterns(raw, kind, paths, cards, allowed,
+                                                              known_tasks(cfg), v4=is_v4(cfg)))
     write(path, result)
     return result
 
@@ -279,7 +317,7 @@ def open_changes(history):
     active = set()
     for entry in history:
         for review in entry["prior_reviews"]:
-            if review["verdict"] in ("supported", "refuted"):
+            if review["verdict"] in ("supported", "refuted", "closed_inconclusive"):
                 active.discard(review["change_id"])
         active.update(x["change_id"] for x in entry["changes"])
     return active
@@ -308,15 +346,28 @@ def decision(n, data, body, *, task_ids=()):
     active = open_changes(body["evolution_history"])
     if len(reviews) != len(active) or {r["change_id"] for r in reviews} != active:
         raise ValueError(f"Review each open change once: {sorted(active)}")
+    teaching_changes = {c["change_id"] for e in body["evolution_history"] for c in e["changes"]
+                        if c["slot"] == "teaching" and "expected_signal" in c}
     for review in reviews:
-        refs_ok(review["evidence_refs"], allowed, cards=cards, required=review["verdict"] in ("supported", "refuted"))
+        refs = review["evidence_refs"]
+        refs_ok(refs, allowed, cards=cards, required=review["verdict"] in ("supported", "refuted"))
+        if review["verdict"] == "supported" and review["change_id"] in teaching_changes:
+            # Only the presence of an outcome source can be checked here.
+            outcome = any(r in ("learning_reflection", "learning_cohort")
+                          or r.startswith(("F", "learning_cohort."))
+                          or (r.startswith("feedback.") and not r.startswith("feedback.before"))
+                          for r in refs)
+            if not body["metrics"]["learning_signal"] or not outcome:
+                raise ValueError("Supporting a teaching change requires paired learning evidence. "
+                                 "Cite the observed outcome or reconsider the verdict.")
     issues = data["refreshed_bottlenecks"]
     if len(issues) > 10 or len({x["id"].strip() for x in issues if x["id"].strip()}) != len(issues):
         raise ValueError("Supply at most ten distinct bottleneck IDs")
     changes = []
     skill_issues = []
     for name, slot in data["skills_update"].items():
-        fields = ("content", "rationale", "hypothesis", "expected_observation")
+        expected = ("expected_signal", "expected_outcome") if "expected_signal" in slot else ("expected_observation",)
+        fields = ("content", "rationale", "hypothesis", *expected)
         if slot["operation"] == "unchanged":
             if any(slot[k] is not None for k in fields) or slot["evidence_refs"]:
                 raise ValueError(f"{name}: unchanged fields must be null with no references")
@@ -368,7 +419,7 @@ def publish(root, event):
     update(root, version=n)
 
 
-async def learn(root, cfg, n):
+async def learn(root, cfg, n, *, pair=None):
     directory = root / f"reflections/round_{n:03}"
     memory = root / "memory"
     final = root / f"evolution/evolution_{n:03}.json"
@@ -382,19 +433,24 @@ async def learn(root, cfg, n):
     teaching = [reports[t] for t in ordered_tasks(cfg, n)]
     signal = bool(training["actual_updates"])
 
-    def feedback(k):
-        point = read(metrics_path(root, "dev", k))
+    def feedback(point):
         pairs = {}
         for item in point["tasks"]:
             report = read(item["result"])
             if (report.get("phase") != "dev" or report["task"] != item["task"]
+                    or is_v4(cfg) and report["student"] != point["student"]
                     or type(report["task_success"]) is not bool or report["task"] in pairs):
                 raise ValueError(f"Invalid feedback trial {item['result']}")
             pairs[item["task"]] = report
         return pairs
 
-    previous, current = feedback(n-1), feedback(n)
-    if set(previous) != set(current) or len(current) != cfg["benchmark"]["data"]["counts"]["dev"]:
+    if is_v4(cfg):
+        if signal != bool(pair):
+            raise ValueError(f"Feedback must correspond to an actual update R{n}")
+    else:
+        pair = [read(metrics_path(root, "dev", k)) for k in (n-1, n)]
+    previous, current = map(feedback, pair) if pair else ({}, {})
+    if set(previous) != set(current) or (not is_v4(cfg) and len(current) != cfg["benchmark"]["data"]["counts"]["dev"]):
         raise ValueError(f"Unpaired feedback R{n}")
     capacity = asyncio.Semaphore(cfg["learning"]["reflection_concurrency"])
     mapping = {}
@@ -415,13 +471,19 @@ async def learn(root, cfg, n):
                     invalid.append(error)
                     return
                 if prefix == "T":
-                    card["training_exposure"] = exposure.get(report["task"], empty_exposure(report["task_success"]))
+                    if is_v4(cfg):
+                        record = exposure[report["task"]]
+                        card["training_exposure"] = {k: record[k] for k in ("selected", "consumed", "updated")}
+                    else:
+                        card["training_exposure"] = exposure.get(report["task"], empty_exposure(report["task_success"]))
                 write(path, card)
 
         async with asyncio.TaskGroup() as tg:
             for i, report in enumerate(group, 1):
                 ref = f"{prefix}{i:02}"
-                scenario = aliases.setdefault(report["scenario_id"], f"{prefix}S{len(aliases)+1:02}")
+                scenario = None
+                if "scenario_id" in report:
+                    scenario = aliases.setdefault(report["scenario_id"], f"{prefix}S{len(aliases)+1:02}")
                 mapping[ref] = dict(task=report["task"], scenario_ref=scenario)
                 path = directory / f"{ref}.json"
                 cards.append(path)
@@ -442,10 +504,17 @@ async def learn(root, cfg, n):
         fm["feedback.before"] = feedback_stats(previous.values())
         counts = Counter(c["transition"] for c in lc)
         fm["feedback.transitions"] = {k: counts[k] for k in ("gained", "regressed", "persistent_pass", "persistent_fail")}
-    reflections = dict(teaching_reflection=await cohort(root, cfg, n, directory, "teaching_cohort", tm, tc),
+    history = list(rows(memory / "evolution_history.jsonl"))
+    active_ids = open_changes(history)
+    signals = [dict(change_id=c["change_id"], expected_signal=c["expected_signal"])
+               for e in history for c in e["changes"]
+               if c["change_id"] in active_ids and c["slot"] == "teaching" and "expected_signal" in c]
+    reflections = dict(teaching_reflection=await cohort(root, cfg, n, directory, "teaching_cohort", tm, tc,
+                                                       signals=signals),
                        learning_reflection=await cohort(root, cfg, n, directory, "learning_cohort", fm, lc)
                        if signal else None)
-    metrics = dict(**tm, **fm, feedback_reused=not signal, learning_signal=signal)
+    reused = bool(pair and pair[0].get("round") != n) if is_v4(cfg) else not signal
+    metrics = dict(**tm, **fm, feedback_reused=reused, learning_signal=signal)
     write(directory / "metrics.json", metrics)
     write(memory / "current_experiences.json", dict(round=n, teacher_version_used=n-1, **reflections))
     active = memory / "active_bottlenecks.json"
@@ -453,9 +522,9 @@ async def learn(root, cfg, n):
     body = dict(round=n, current_skills={name: skill(root, n-1, name) for name in STAGES},
                 skills_budget=cfg["learning"]["skills_budget"], round_reflections=reflections, metrics=metrics,
                 teaching_cards=tc, learning_cards=lc, active_bottlenecks=prior,
-                evolution_history=list(rows(memory / "evolution_history.jsonl")))
+                evolution_history=history)
     body["allowed_refs"] = sorted(evolution_refs(body))
-    body["open_change_ids"] = sorted(open_changes(body["evolution_history"]))
+    body["open_change_ids"] = sorted(active_ids)
     event, attempts = await checked_call(root, cfg, n, "evolution", "evolution", body,
                                          lambda raw: decision(n, raw, body, task_ids=known_tasks(cfg)))
     first = {x["id"]: x["first_seen_round"] for x in prior}

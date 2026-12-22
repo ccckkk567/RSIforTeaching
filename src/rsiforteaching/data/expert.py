@@ -1,5 +1,5 @@
 """Shared expert collections have no StudentService or training state."""
-from rsiforteaching.config import comparable_config, is_v2
+from rsiforteaching.config import comparable_config, is_v2, is_v4, round_teaching
 from pathlib import Path
 
 import yaml
@@ -11,10 +11,14 @@ from rsiforteaching.integrations.teacher_provider import teacher_session
 from rsiforteaching.state import read, rows, update, write
 
 
+def expert_protocol(config):
+    return "appworld_v3" if config.get("protocol") == "appworld_v4" else config.get("protocol")
+
+
 def expert_root(config):
     base = Path(config["output_root"]) / "_expert" / config["benchmark"]["name"]
-    if config.get("protocol") == "appworld_v3":
-        base = base.with_name("appworld_v3")
+    if config.get("protocol") == "appworld_v3" or is_v4(config):
+        base = base.with_name(expert_protocol(config))
     fmt = config["teacher"].get("expert_format")
     if fmt is not None:
         if fmt != "json_schema":
@@ -24,7 +28,8 @@ def expert_root(config):
 
 
 def ordered_tasks(config, n):
-    return task_order(manifest_tasks(config["benchmark"], "teaching"), config, "teaching", n)
+    manifest = None if is_v4(config) else manifest_tasks(config["benchmark"], "teaching")
+    return task_order(manifest, config, "teaching", n)
 
 
 def collection_protocol(config):
@@ -40,6 +45,8 @@ async def collect_expert(config, n, runner):
     if (config["method"] != "expert_sft" or config["student"]["variant"] != "qwen3.5-4B"
             or not 1 <= n <= config["rounds"] or not config["student"].get("model_path")):
         raise ValueError("Expert collection requires a valid round and the 4B reference tokenizer")
+    if config.get("protocol") == "appworld_v4":
+        raise ValueError("Use the original appworld-v3.yaml for shared AppWorld Expert collection")
     bind_v2_inputs(config, expert=True)
     root = expert_root(config) / f"round_{n:03}"
     order = ordered_tasks(config, n)
@@ -73,10 +80,10 @@ async def collect_expert(config, n, runner):
         actions = sum(1 for r in reports for event in steps(Path(r["directory"]))
                       if event["accepted"] and not event.get("issue"))
         summary = dict(benchmark=config["benchmark"]["name"], seed=config["seed"], round=n,
-                       data_source="train_teaching", tokenizer_source=config["student"]["model_path"],
+                       data_source=config["benchmark"].get("data", {}).get("sources", {}).get("train", "train_teaching"), tokenizer_source=config["student"]["model_path"],
                        tasks=order, results=[r["id"] for r in reports], successes=successes,
                        total=len(order), passed=len(successes), expert_responses=actions)
-        if is_v2(config):
+        if round_teaching(config):
             summary.update(protocol=config["protocol"], expert_format=config["teacher"]["expert_format"])
         update(root, stage="done")
         write(root / "collection.json", summary)
@@ -85,20 +92,35 @@ async def collect_expert(config, n, runner):
 
 def expert_data(config, n):
     root = Path(config["training"]["expert_root"]) / f"round_{n:03}"
-    if is_v2(config):
-        if root.parent.resolve() != expert_root(config).resolve() or root.resolve().parent != root.parent.resolve():
-            raise ValueError(f"Wrong v2 expert origin: {root}")
+    if round_teaching(config):
+        if ((is_v2(config) and root.parent.resolve() != expert_root(config).resolve())
+                or root.resolve().parent != root.parent.resolve()):
+            raise ValueError(f"Wrong expert origin: {root}")
         root = root.resolve()
     info = read(root / "collection.json")
-    if info.get("protocol") != config.get("protocol"):
+    if info.get("protocol") != expert_protocol(config):
         raise ValueError(f"Wrong Expert protocol: {root}")
-    if is_v2(config) and info.get("expert_format") != "json_schema":
-        raise ValueError(f"Wrong v2 expert origin or format: {root}")
+    if round_teaching(config) and info.get("expert_format") != "json_schema":
+        raise ValueError(f"Wrong expert origin or format: {root}")
+    if is_v4(config):
+        saved = yaml.safe_load((root / "config.yaml").read_text(encoding="utf8"))
+        bound = saved.get("v2_inputs") or saved["v4_inputs"]
+        if (saved["protocol"] != info["protocol"] or saved["student"]["variant"] != "qwen3.5-4B"
+                or saved["benchmark"]["version"] != config["benchmark"]["version"]
+                or bound["solver"] != config["v4_inputs"]["solver"]
+                or saved["teacher"]["model"] != config["teacher"]["model"]
+                or saved["teacher"]["provider"] != config["teacher"]["provider"]
+                or (info["protocol"] == "webshop_v4" and any(
+                    bound["prompts"][key] != config["v4_inputs"]["prompts"][key]
+                    for key in ("expert_json", "action")))
+                or saved["teacher"]["stages"]["expert"] != config["teacher"]["stages"]["expert"]
+                or saved["teaching"]["max_steps"] != config["teaching"]["max_steps"]):
+            raise ValueError(f"Incompatible Expert source: {root}")
     order = ordered_tasks(config, n)
     if (info["benchmark"], info["seed"], info["round"], info["tasks"]) != (
             config["benchmark"]["name"], config["seed"], n, order):
         raise ValueError(f"Incompatible expert collection: {root}")
-    if is_v2(config):
+    if round_teaching(config):
         for task, uid in zip(order, info["results"], strict=True):
             r = read(root / "rollouts" / uid / "result.json")
             if (r["task"] != task or r["round"] != n or r["id"] != uid or r["phase"] != "teaching"
@@ -113,7 +135,7 @@ def expert_data(config, n):
         if uid in indexed:
             entry = indexed[uid]
             location = Path(entry["directory"])
-            if is_v2(config):
+            if round_teaching(config):
                 location = location.resolve()
             if entry["task"] != task or entry["round"] != n or location != root / "rollouts" / uid:
                 raise ValueError(f"Invalid expert demonstration: {uid}")

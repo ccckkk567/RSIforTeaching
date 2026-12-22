@@ -3,8 +3,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 import json
 
-from rsiforteaching.config import is_v2
-from rsiforteaching.data.expert import expert_data
+from rsiforteaching.config import is_v2, is_v4, round_teaching
+from rsiforteaching.data.expert import expert_data, ordered_tasks
 from rsiforteaching.data.records import Response
 from rsiforteaching.data.trajectory import steps
 from rsiforteaching.state import read, rows, write
@@ -38,9 +38,14 @@ def export_sft_dataset(root, config, n, length=token_length):
     directory = root / "datasets" / f"round_{n:03}"
     directory.mkdir(parents=True, exist_ok=True)
     checkpoint = read(root / "state.json")["student"]
-    indexed = {r["id"]: r for r in rows(root / "demonstrations/index.jsonl")}
+    selection = is_v4(config) and config["method"] in ("static_teaching", "ours")
+    indexed = {} if selection else {r["id"]: r for r in rows(root / "demonstrations/index.jsonl")}
     collection = None
-    if train.get("expert_root"):
+    if selection:
+        reports = {r["task"]: r for path in root.glob("rollouts/*/result.json")
+                   if (r := read(path))["phase"] == "teaching" and r["round"] == n}
+        selected = [reports[task] for task in ordered_tasks(config, n)]
+    elif train.get("expert_root"):
         if config["method"] != "expert_sft" or pool != "round":
             raise ValueError("External expert demonstrations require expert_sft and round pooling")
         collection, selected = expert_data(config, n)
@@ -53,8 +58,8 @@ def export_sft_dataset(root, config, n, length=token_length):
         selected = [r for r in indexed.values() if r["round"] == n or pool == "cumulative" and r["round"] < n]
     else:
         raise ValueError(f"Unknown demonstration pool {pool}")
-    v2 = is_v2(config)
-    if v2:
+    stepwise = round_teaching(config)
+    if is_v2(config):
         selected.sort(key=lambda r: r["task"])
     path = directory / "train.jsonl"
     info = {"path": str(path), "round": n, "pool": pool, "samples": 0, "sources": [], "student": checkpoint,
@@ -71,16 +76,23 @@ def export_sft_dataset(root, config, n, length=token_length):
         with temp.open("w", encoding="utf-8") as stream:
             for entry in selected:
                 report = read(Path(entry["directory"]) / "result.json")
-                if report["phase"] != "teaching" or report["task_success"] is not True or report["round"] > n:
+                if (report["phase"] != "teaching" or report["round"] > n
+                        or (not selection and report["task_success"] is not True)):
                     raise ValueError(f"Invalid teaching demonstration {entry['id']}")
                 if collection and report != entry:
                     raise ValueError(f"Changed expert result: {entry['id']}")
                 indices = []
-                if v2:
-                    executed = {e["step_index"] for e in rows(Path(report["directory"]) / "trajectory.jsonl")
+                if stepwise:
+                    source = Path(report["directory"])
+                    executed = {e["step_index"] for e in rows(source / "trajectory.jsonl")
                                 if e["event"] == "observation"}
+                    targets = set(read(source / "learning_selection.json")["target_steps"]) if selection else executed
+                    if not targets <= executed:
+                        raise ValueError("Cannot supervise an unexecuted step")
+                    if selection and not targets:
+                        continue
                 for sample in examples(report):
-                    if v2 and sample["metadata"]["step_index"] not in executed:
+                    if stepwise and sample["metadata"]["step_index"] not in targets:
                         continue
                     if collection:
                         sample["metadata"].update(student_checkpoint=checkpoint, collection_path=entry["directory"],
@@ -90,14 +102,14 @@ def export_sft_dataset(root, config, n, length=token_length):
                     if size > train["sequence_length"]:
                         raise ValueError(f"{report['id']} step {index}: {size} tokens exceeds {train['sequence_length']}")
                     prefix = length(sample["messages"][:-1], sample["tools"], checkpoint, True, info["enable_thinking"])
-                    if v2:
+                    if stepwise:
                         if prefix >= size:
                             raise ValueError(f"Missing supervision for {report['id']} step {index}")
                         sample["metadata"].update(task_id=report["task"], source_round=n, target_tokens=size-prefix)
                     info["supervised_target_tokens"] += size - prefix
                     stream.write(json.dumps(sample, ensure_ascii=False) + "\n")
                     indices.append(index)
-                if v2 and (set(indices) != executed or len(indices) != len(executed)):
+                if stepwise and (set(indices) != targets or len(indices) != len(targets)):
                     raise ValueError(f"Inconsistent execution trace {report['id']}")
                 info["samples"] += len(indices)
                 info["sources"].append({"rollout": report["id"], "teacher_version": report["teacher_version"], "steps": indices})

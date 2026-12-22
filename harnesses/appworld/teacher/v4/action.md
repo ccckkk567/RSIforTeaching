@@ -1,0 +1,1 @@
+In a replacement or expert response, content must be a single complete, executable Python cell in the task environment. Use bare Python without surrounding Markdown fences. Keep the task-facing explanation in its separate field. Use no literal thinking tags in either field. Do not assume that an unexecuted proposal changed the environment.

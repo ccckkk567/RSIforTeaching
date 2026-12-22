@@ -1,0 +1,14 @@
+includes:
+  - defaults.yaml
+  - ../models/qwen3.5-4B.yaml
+  - ../benchmarks/webshop.yaml
+  - ../training/full-sft.yaml
+  - ../teachers/azure-gpt.yaml
+  - v4-common.yaml
+protocol: webshop_v4
+assets: ../../harnesses/webshop
+student:
+  generation: {max_tokens: 2048}
+teaching: {max_steps: 15}
+evaluation: {max_steps: 15, final_splits: [test]}
+learning: {batch: 100}

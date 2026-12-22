@@ -1,0 +1,25 @@
+includes:
+  - defaults.yaml
+  - ../models/qwen3.5-4B.yaml
+  - ../benchmarks/appworld.yaml
+  - ../training/full-sft.yaml
+  - ../teachers/azure-gpt.yaml
+  - v4-common.yaml
+protocol: appworld_v4
+assets: ../../harnesses/appworld
+student:
+  generation: {max_tokens: 8192}
+interaction: {tool_output_chars: 6000}
+teaching: {max_steps: 30}
+evaluation: {max_steps: 30, final_splits: [test, test_challenge]}
+learning: {batch: 30}
+benchmark:
+  data:
+    counts: {train: 90, dev: 57, test: 168, test_challenge: 417}
+    sources: {train: train_teaching, dev: official_dev, test: test_normal, test_challenge: test_challenge}
+  splits:
+    train: "$APPWORLD_ROOT/splits/v3/train.txt"
+    dev: "$APPWORLD_ROOT/splits/official_dev.txt"
+    official_dev: null
+    test: "$APPWORLD_ROOT/splits/test_normal.txt"
+    test_challenge: "$APPWORLD_ROOT/data/datasets/test_challenge.txt"

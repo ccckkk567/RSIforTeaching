@@ -58,15 +58,24 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
             raise ValueError("Incompatible AppWorld schedule or student history")
         if config["benchmark"]["runner"] != "appworld" or config["benchmark"]["name"] != "appworld":
             raise ValueError("appworld_v2 requires AppWorld")
+    if is_v4(config):
+        bench = config["benchmark"]["runner"]
+        finals = ["test", "test_challenge"] if bench == "appworld" else ["test"]
+        if (config["protocol"] != f"{bench}_v4" or config["rounds"] != 9 or config["seed"] != 42
+                or config["student"].get("preserve_history_cot") or not config["student"].get("enable_thinking")
+                or not config["evaluation"]["run_test"] or config["evaluation"]["final_splits"] != finals
+                or config["evaluation"].get("shared_r0_run") or config["evaluation"].get("independent_dev")):
+            raise ValueError("V4 requires the fixed nine-round schedule and independent final tests")
+    if round_teaching(config):
         if (config["teacher"]["expert_format"] != "json_schema" or config["teacher"]["task_reasoning"] != "explicit"
                 or config["teacher"]["provider"] != "azure_responses"):
-            raise ValueError("Expected explicit v2 Azure teacher")
+            raise ValueError("Expected explicit Azure teacher")
         if any(config[section][key] < 1 for section, key in (("learning", "reflection_concurrency"),
                ("teaching", "concurrency"), ("evaluation", "concurrency"))):
             raise ValueError("Positive concurrency required")
         if any(config["training"].get(k) != v for k, v in dict(batch=16, mode="b1", epochs=1, pool="round",
                 lr_decay_style="constant", lr_warmup_iters=3, lr_warmup_fraction=None, save_interval="round").items()):
-            raise ValueError("appworld_v2 requires B1 with batch 16")
+            raise ValueError("This protocol requires B1 with batch 16")
     model = config["student"]
     if student is not None:
         if not selected_model or selected_model["variant"] != student:
@@ -74,6 +83,7 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
         model.update(variant=student, model_args=selected_model["model_args"])
     variant = model["variant"]
     paths = config.pop("model_paths", None)
+    path_only_ok = round_teaching(config)
     if checkpoint is not None:
         directory = Path(os.path.expandvars(str(checkpoint))).resolve(strict=True)
         if not directory.is_dir():
@@ -81,11 +91,11 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
         weight = str(directory)
     elif "student" in config.get("source", {}):
         weight = None  # Resolve the pinned round only when opening a Run.
-    elif paths is not None or (not is_v2(config) and default_student is not None and variant != default_student):
+    elif paths is not None or (not path_only_ok and default_student is not None and variant != default_student):
         weight = (paths or {}).get(variant)
         if not weight:
             raise ValueError(f"Missing model_paths.{variant}")
-    elif is_v2(config) and variant != default_student:
+    elif path_only_ok and variant != default_student:
         weight = None  # Pure path queries need no model. Execution still requires model_paths.
     else:
         weight = model.get("model_path")
@@ -96,9 +106,10 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
         raise ValueError("teacher.prompt_cache must be legacy, ordered or explicit")
     for key in ("assets", "output_root", "project"):
         config[key] = str((path.parent / os.path.expandvars(config[key])).resolve())
-    if is_v2(config):
+    if round_teaching(config):
         teacher = config["teacher"]
-        teacher["v2_root"] = str((Path(config["project"]) / teacher["v2_root"]).resolve())
+        key = "v4_root" if is_v4(config) else "v2_root"
+        teacher[key] = str((Path(config["project"]) / os.path.expandvars(teacher[key])).resolve())
     if skills := config.get("teacher", {}).get("seed_skills_dir"):
         config["teacher"]["seed_skills_dir"] = str((path.parent / os.path.expandvars(skills)).resolve())
     for section in ("inference", "training"):
@@ -113,14 +124,23 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
     return config
 
 
+def is_v4(config):
+    return config.get("protocol") in ("appworld_v4", "webshop_v4")
+
+
 def is_v2(config):
     """V2 and V3 share the frozen-per-round teaching and B1 engine."""
     return config.get("protocol") in ("appworld_v2", "appworld_v3")
 
 
+def round_teaching(config):
+    """One frozen teacher per round, followed by a single B1 segment."""
+    return is_v2(config) or is_v4(config)
+
+
 def comparable_config(config):
     view = deepcopy(config)
-    if is_v2(view):
+    if round_teaching(view):
         for section, key in (("teaching", "concurrency"), ("evaluation", "concurrency"),
                              ("learning", "reflection_concurrency")):
             view.get(section, {}).pop(key, None)

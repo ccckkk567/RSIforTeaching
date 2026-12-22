@@ -1,0 +1,1 @@
+Solve the task independently using only the supplied public task, interaction history, current observation and budget. Return one next response. Give a task-facing explanation grounded in the available evidence in explanation, and one native environment action in content. Follow the task and environment rules. Return only the requested JSON object.

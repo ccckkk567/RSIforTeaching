@@ -5,7 +5,10 @@ import re
 from copy import deepcopy
 from pathlib import Path
 
+from rsiforteaching.config import is_v4
 from rsiforteaching.data.records import Response, Selection
+from rsiforteaching.teacher import v4_requests
+from rsiforteaching.teacher.v4_formats import FORMATS as V4_FORMATS
 from rsiforteaching.interaction.appworld_rollout import python_action
 from rsiforteaching.interaction.controller import select_reply
 from rsiforteaching.teacher.harness import prefix_end, serialize, validate_demonstration
@@ -24,8 +27,13 @@ def frozen(root, method, n):
 
 
 def prompt(config, *names):
-    if "v2_inputs" in config:
-        return "\n\n".join(config["v2_inputs"]["prompts"][name].strip() for name in names)
+    fixed = config.get("v4_inputs") or config.get("v2_inputs")
+    if fixed:
+        return "\n\n".join(fixed["prompts"][name].strip() for name in names)
+    if is_v4(config):
+        from rsiforteaching.data.manifests import v4_prompts
+        prompts = v4_prompts(config)
+        return "\n\n".join(prompts[name].strip() for name in names)
     directory = Path(config["teacher"]["v2_root"]) / "prompts"
     return "\n\n".join((directory / f"{name}.md").read_text(encoding="utf8").strip() for name in names)
 
@@ -41,17 +49,25 @@ def check_cell(code, *, teacher):
         raise ValueError("Invalid Python cell") from exc
 
 
-def check_action(reasoning, content):
+def check_action(reasoning, content, runner="appworld"):
     if not reasoning.strip() or re.search(r"</?think>", reasoning + content, re.I):
         raise ValueError("Require a visible explanation without thinking tags")
-    check_cell(content, teacher=True)
+    if runner == "webshop":
+        from rsiforteaching.integrations.webshop import action
+        action(content)
+    else:
+        check_cell(content, teacher=True)
 
 
-def proposal_view(reply):
+def proposal_view(reply, runner="appworld"):
     try:
         if reply.issue or reply.issue_kind:
             raise ValueError("Incomplete student proposal")
-        check_cell(python_action(reply.response), teacher=False)
+        if runner == "webshop":
+            from rsiforteaching.integrations.webshop import native_action
+            native_action(reply.response)
+        else:
+            check_cell(python_action(reply.response), teacher=False)
         return dict(reasoning=reply.response.reasoning, content=reply.response.content), None
     except ValueError as exc:
         msg = {}
@@ -87,37 +103,47 @@ def validate(value, schema):
             validate(item, schema["items"])
 
 
-def decode(reply, name):
+def decode(reply, name, formats=FORMATS):
     if reply.issue or not reply.response or reply.response.tool_calls or reply.response.reasoning:
         raise ValueError(reply.issue or "Missing teacher JSON")
     value = json.loads(reply.response.content)
-    validate(value, FORMATS[name]["schema"])
+    validate(value, formats[name]["schema"])
     return value
 
 
 async def select(request, student, teacher, i, limit):
     if student is None:
-        copied = request.model_copy(deep=True)
-        copied.messages[-1]["content"] += f"\nRemaining steps including this one: {limit-i}."
-        reply = await teacher.expert(copied)
+        if is_v4(teacher.config):
+            system = prompt(teacher.config, "expert_json", "action")
+            reply = await v4_requests.action(teacher, system, request, i, limit)
+        else:
+            copied = request.model_copy(deep=True)
+            copied.messages[-1]["content"] += f"\nRemaining steps including this one: {limit-i}."
+            reply = await teacher.expert(copied)
         return select_reply("expert", reply, private={"expert": reply.model_dump()})
     draft = await student.generate(request)
-    proposal, issue = proposal_view(draft)
-    stable = dict(skills=teacher.view["skills"])
-    messages = deepcopy(request.messages)
-    for msg in messages:
-        msg.pop("reasoning_content", None)
-    body = dict(**stable, request=dict(messages=messages, tools=[], step_index=i, max_steps=limit,
-                                       remaining_steps=limit-i), previous_decisions=teacher.session,
-                must_revise=bool(issue), proposal_issue=issue, proposal=proposal)
-    chat = [dict(role="system", content=prompt(teacher.config, "base", "teaching", "task_reasoning")),
-            dict(role="user", content=serialize(body))]
-    cuts = (prefix_end(stable),) if teacher.prompt_cache == "explicit" else None
-    reply = await teacher.call("teaching", chat, phase="post", cache_cuts=cuts, text_format=FORMATS["teaching_post"])
+    runner = teacher.runner
+    proposal, issue = proposal_view(draft, runner)
+    v4 = is_v4(teacher.config)
+    if v4:
+        system = prompt(teacher.config, "base", "teaching", "action")
+        reply = await v4_requests.action(teacher, system, request, i, limit, review=(proposal, issue))
+    else:
+        stable = dict(skills=teacher.view["skills"])
+        messages = deepcopy(request.messages)
+        for msg in messages:
+            msg.pop("reasoning_content", None)
+        body = dict(**stable, request=dict(messages=messages, tools=[], step_index=i, max_steps=limit,
+                                           remaining_steps=limit-i), previous_decisions=teacher.session,
+                    must_revise=bool(issue), proposal_issue=issue, proposal=proposal)
+        chat = [dict(role="system", content=prompt(teacher.config, "base", "teaching", "task_reasoning")),
+                dict(role="user", content=serialize(body))]
+        cuts = (prefix_end(stable),) if teacher.prompt_cache == "explicit" else None
+        reply = await teacher.call("teaching", chat, phase="post", cache_cuts=cuts, text_format=FORMATS["teaching_post"])
     post = dict(must_revise=bool(issue), proposal_issue=issue, proposal=proposal, reply=reply.model_dump())
     private = dict(post=post)
     try:
-        decision = decode(reply, "teaching_post")
+        decision = decode(reply, "teaching_post", V4_FORMATS if v4 else FORMATS)
         reason, choice, action = (decision[k] for k in ("reason", "decision", "task_response"))
         if not reason.strip():
             raise ValueError("Missing Post reason")
@@ -128,9 +154,9 @@ async def select(request, student, teacher, i, limit):
         else:
             if not action:
                 raise ValueError("Missing replacement")
-            check_action(**action)
+            check_action(**action, runner=runner)
             answer = Response(**action)
-            validate_demonstration(answer, [], "appworld")
+            validate_demonstration(answer, [], runner)
             selected = Selection(source="revise", accepted=answer, proposal=draft, reasoning_source="teacher",
                                  content_prefix_source="teacher", tool_calls_source="none", private=private)
         selected.private["post"].update(decision=choice, reason=reason)

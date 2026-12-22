@@ -1,4 +1,4 @@
-"""One durable Slime stream per AppWorld v2 student."""
+"""One durable Slime stream per B1 student."""
 import asyncio
 import json
 import os
@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from rsiforteaching.attempts import current_attempt
-from rsiforteaching.config import student_environment
+from rsiforteaching.config import is_v4, student_environment
 from rsiforteaching.data.expert import ordered_tasks
 from rsiforteaching.integrations.slime import check_resume, consumption, launch, training_command
 from rsiforteaching.state import read, rows, write
@@ -113,7 +113,7 @@ def retired(root, n, start, end, updates):
     return sorted(i for i in ids if 0 <= i < end - 1)
 
 
-def prune(root, n, result):
+def prune(root, n, result, *, retain_source=False):
     """Only retire distinct published boundaries after the segment's cursor check."""
     current = result["end"] - 1
     save = root / "checkpoints/stream/megatron"
@@ -126,6 +126,16 @@ def prune(root, n, result):
     if save.resolve() != save or read(published(root, n)) != result:
         return log("skip: indirect checkpoint path or unpublished boundary")
     old = retired(root, n, result["start"], result["end"], result["actual_updates"])
+    if retain_source:
+        # Preserve the exact model + optimizer checkpoint just used to resume.
+        # Skipped rounds can publish the same boundary.
+        source = result["start"] - 1
+        previous = save / f"iter_{source:07}"
+        cursor = save / f"rollout/global_dataset_state_dict_{source}.pt"
+        if (source not in old or previous.resolve() != previous or not previous.is_dir()
+                or cursor.resolve() != cursor or not cursor.is_file() or not cursor.stat().st_size):
+            return log("skip: no distinct published restart source")
+        old = [i for i in old if i < source]
     if not old:
         return log("skip: no older published boundary")
 
@@ -134,7 +144,10 @@ def prune(root, n, result):
 
     iteration = save / f"iter_{current:07}"
     tracker = save / "latest_checkpointed_iteration.txt"
-    required = [iteration / name for name in ("common.pt", "metadata.json", ".metadata")]
+    required = [iteration / name for name in ("metadata.json", ".metadata")]
+    common = iteration / "common.pt"
+    if not retain_source or common.exists() or common.is_symlink():
+        required.append(common)
     required += [save / f"rollout/global_dataset_state_dict_{current}.pt", tracker]
     missing = [str(p) for p in required if not valid_file(p)]
     if missing:
@@ -163,14 +176,24 @@ def prune(root, n, result):
         log(f"retired {folder.name} and {cursor.name}")
 
 
-def exposure(dataset, plan, directory):
+def exposure(dataset, plan, directory, *, detailed=False):
     stats = {}
     actual = {r["rollout"]: r["updated"] for r in rows(directory / "consumption.jsonl")
               if r["step"] == 0 and r["samples"] == 16}
     used = {i: plan["start"] + j//16 for j, i in enumerate(plan["used"])}
     for i, row in enumerate(rows(dataset["path"])):
         m = row["metadata"]
-        rec = stats.setdefault(m["task_id"], empty_exposure(True))
+        rec = stats.setdefault(m["task_id"], empty_exposure(True, detailed))
+        if detailed:
+            origin = "student" if m["response_source"] == "student" else "teacher"
+            stages = ["selected"]
+            if i in used:
+                stages.append("consumed")
+                if actual[used[i]]:
+                    stages.append("updated")
+            for stage in stages:
+                rec[stage]["steps"].append(m["step_index"])
+                rec[stage][origin + "_tokens"] += m["target_tokens"]
         rec["exported_steps"] += 1
         rec["exported_supervised_tokens"] += m["target_tokens"]
         if i not in used:
@@ -182,8 +205,10 @@ def exposure(dataset, plan, directory):
     return stats
 
 
-def empty_exposure(eligible):
-    return dict(trajectory_eligible=eligible, exported_steps=0, exported_supervised_tokens=0,
+def empty_exposure(eligible, detailed=False):
+    details = {s: dict(steps=[], student_tokens=0, teacher_tokens=0)
+               for s in ("selected", "consumed", "updated")} if detailed else {}
+    return dict(**details, trajectory_eligible=eligible, exported_steps=0, exported_supervised_tokens=0,
                 consumed_in_round_steps=0, dropped_steps=0, student_origin_steps=0, teacher_origin_steps=0,
                 steps_in_updated_batches=0, carried_over_steps=0)
 
@@ -241,15 +266,15 @@ async def segment(root, cfg, dataset, n):
                   configured_epochs=1, global_batch_size=16, dropped_samples=len(plan["dropped"]),
                   effective_epochs=stats["consumed_samples"]/dataset["samples"] if dataset["samples"] else None,
                   skip_reason=reason, cumulative=cumulative, seconds=sum(times) if None not in times else None, **stats)
-    counts = exposure(dataset, plan, directory)
+    counts = exposure(dataset, plan, directory, detailed=is_v4(cfg))
     eligible = {s["rollout"] for s in dataset["sources"]}
     source = root if not dataset.get("expert_root") else Path(dataset["expert_root"]) / f"round_{n:03}"
     for uid in eligible:
         task = read(source / "rollouts" / uid / "result.json")["task"]
-        counts.setdefault(task, empty_exposure(True))
+        counts.setdefault(task, empty_exposure(True, is_v4(cfg)))
     for task in ordered_tasks(cfg, n):
-        counts.setdefault(task, empty_exposure(False))
+        counts.setdefault(task, empty_exposure(is_v4(cfg) and cfg["method"] != "expert_sft", is_v4(cfg)))
     write(path.with_name("exposure.json"), counts)
     write(path, result)
-    prune(root, n, result)
+    prune(root, n, result, retain_source=is_v4(cfg))
     return result

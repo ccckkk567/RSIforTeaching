@@ -9,7 +9,7 @@ from uuid import uuid4
 import yaml
 
 from rsiforteaching.attempts import attempt
-from rsiforteaching.config import is_v2, comparable_config, check_ancestors, load_config, merge, run_dir
+from rsiforteaching.config import is_v2, is_v4, comparable_config, check_ancestors, load_config, merge, run_dir
 from rsiforteaching.data.expert import collect_expert, expert_root
 from rsiforteaching.evaluation.collect import collect, workflow_summary
 from rsiforteaching.evaluation.metrics import saved_score
@@ -60,6 +60,7 @@ def evaluation_config(args):
         if not 0 <= seed < 2**31 or any(str(a).partition("=")[0] == "--random-seed" for a in extra):
             raise ValueError("Invalid or duplicate inference seed")
         extra.extend(["--random-seed", str(seed)])
+    config.pop("reuse_v3", None)
     config["standalone"] = dict(source_run=str(origin), source_method=config["method"], source_round=n,
                                 split=args.split, **info)
     config["method"] = "base"
@@ -82,7 +83,7 @@ def evaluation_root(config, split, resume_dir):
             workflow_config(owner)
         group = "external"
     parent = owner / "standalone" / group / split
-    appworld = config["benchmark"].get("runner") == "appworld"
+    appworld = config["benchmark"].get("runner") in ("appworld", "webshop")
     if not resume_dir:
         root = parent / uuid4().hex
         meta["eval_id"] = root.name
@@ -126,6 +127,11 @@ async def dispatch(args):
         return await run_experiment(root, config, stage, getattr(args, "resume_training", False))
     if args.command == "evaluate":
         config = evaluation_config(args)
+        if is_v4(config):
+            from rsiforteaching.data.manifests import bind_v2_inputs
+            if args.split not in config["evaluation"]["final_splits"]:
+                raise ValueError("V4 standalone evaluations are final splits only")
+            bind_v2_inputs(config)
         if not config["benchmark"]["splits"].get(args.split):
             raise ValueError(f"Missing configured split: {args.split}")
         root = evaluation_root(config, args.split, getattr(args, "resume_dir", None))
@@ -149,6 +155,10 @@ async def dispatch(args):
         config["teacher"]["expert_format"] = args.expert_format
     if args.command == "collect-expert":
         return await collect_expert(config, args.round, job_runner(config))
+    if origin := getattr(args, "reuse_v3", None):
+        if args.expert_root:
+            raise ValueError("Choose --reuse-v3 or --expert-root")
+        config["reuse_v3"] = str(Path(origin).resolve())
     if getattr(args, "skip_r0", False):
         config["evaluation"]["skip_r0"] = True
     if args.shared_r0:
@@ -180,7 +190,7 @@ async def dispatch(args):
     root = open_run(config, resume)
     state = read(root / "state.json")
     if getattr(args, "final_test_only", False) and (
-        state["round"] != config["rounds"] or state["stage"] not in ("test", "done")
+        state["round"] != (0 if config["method"] == "base" else config["rounds"]) or state["stage"] not in ("test", "done")
     ):
         raise ValueError("Final Test requires a completed final training round")
     if args.resume_training and state["stage"] != "train":
@@ -193,7 +203,7 @@ async def dispatch(args):
     resume_training = args.resume_training
     if recover and state["stage"] == "train":
         directory = root / "checkpoints" / f"round_{state['round']:03}"
-        if is_v2(config):
+        if config["training"].get("mode") == "b1":
             directory = root / "checkpoints/stream"
         # train_student checks the matching iteration and dataset cursor before launching Slime.
         resume_training = (directory / "megatron/latest_checkpointed_iteration.txt").is_file()
@@ -240,6 +250,7 @@ def main():
             mode = sub.add_mutually_exclusive_group()
             mode.add_argument("--resume", action="store_true")
             if name == "run":
+                sub.add_argument("--reuse-v3", help="Use a matching AppWorld V3 Base or Expert Run for V4 final tests")
                 sub.add_argument("--skip-r0", action="store_true", help="Start AppWorld v2 Expert SFT without local R0 scores")
                 mode.add_argument("--resume-if-exists", action="store_true",
                                   help="Start a missing Run or recover its saved stage and training checkpoint")

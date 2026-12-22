@@ -3,7 +3,7 @@ from pathlib import Path
 
 import yaml
 
-from rsiforteaching.config import is_v2
+from rsiforteaching.config import is_v2, is_v4
 from rsiforteaching.state import read, rows
 from rsiforteaching.workflows.sources import record_teacher_version, round_finished, student_at, teacher_at
 
@@ -119,6 +119,11 @@ def evaluation(reports, checkpoint, *, benchmark=None, split=None):
                                  for k, v in groups.items()}
             if split == "test":
                 return result
+    if benchmark and benchmark.get("runner") == "webshop":
+        result["sr_percent"] = 100 * result["success_rate"]
+        result["score"] = 100 * sum(r["agent"]["reward"] for r in reports) / len(reports)
+        if split == "test":
+            return result
     if benchmark and benchmark.get("runner") == "appworld":
         result.update(appworld_scores(reports, appworld_tasks(benchmark, split)))
         result["data_source"] = sources.get(split, {"dev": "train_feedback", "test": "test_normal"}.get(split, split))
@@ -200,7 +205,8 @@ def summarize(root, config=None):
                         condition=config.get("condition"), seed=config["seed"], source=config.get("source", {}),
                         resolved_source=config.get("resolved_source", {}))
         last = config["rounds"] if v2 and config["method"] != "base" else state["round"]
-        for n in range(last + 1):
+        first = last if config.get("reuse_v3") else int(is_v4(config) and config["method"] != "base")
+        for n in range(first, last + 1):
             bucket(n)
 
     def count_log(directory, entry, phase):
@@ -246,6 +252,8 @@ def summarize(root, config=None):
 
     evaluations = []
     for batch in sorted((root / "evaluations").glob("*/*/")):
+        if config and is_v4(config) and config["method"] != "ours" and batch.parent.name.startswith("dev"):
+            continue
         path = batch / "metrics.json"
         report = read(path) if path.exists() else None
         if report is not None:
@@ -338,6 +346,10 @@ def summarize(root, config=None):
         entry["behavior"]["fractions"] = {key: count / total if total else None for key, count in counts.items()}
         dev = entry["student_performance"]["dev"]
         entry["complete"] = bool(dev and not dev["invalid"]) if n == 0 else round_finished(state, n)
+        if config and is_v4(config) and (n == config["rounds"] or config["method"] == "base"):
+            entry["complete"] = state["stage"] == "done" and all(
+                entry["student_performance"].get(split) and not entry["student_performance"][split]["invalid"]
+                for split in config["evaluation"]["final_splits"])
         if not v2 and config and config.get("evaluation", {}).get("independent_dev"):
             pools = ["dev", "official_dev"]
             if config["method"] == "base" or n == config["rounds"]:

@@ -1,0 +1,16 @@
+benchmark:
+  name: webshop
+  version: human-full-text-rich  # Local experiment label. Override with the installed source version if recorded.
+  runner: webshop
+  prompt: webshop.md
+  data_root: "$WEBSHOP_ROOT"
+  observation_mode: text_rich
+  world_seed: 42
+  data:
+    seed: 42
+    counts: {train: 900, dev: 450, test: 500}
+    sources: {train: train, dev: eval, test: test}
+  splits:
+    train: "$WEBSHOP_ROOT/splits/v4/train.txt"
+    dev: "$WEBSHOP_ROOT/splits/v4/feedback.txt"
+    test: "$WEBSHOP_ROOT/splits/v4/test.txt"

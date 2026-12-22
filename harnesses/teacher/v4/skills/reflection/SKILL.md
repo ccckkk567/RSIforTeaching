@@ -1,0 +1,1 @@
+Look for patterns that explain meaningful differences across cases. Check the interpretation against contrasting cases and the opportunities available to observe the behavior. Keep alternative explanations visible where the evidence is mixed.

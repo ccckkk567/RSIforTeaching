@@ -158,12 +158,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--local", required=True)
     parser.add_argument("--apply", action="store_true", help="Publish missing V3 files only")
+    parser.add_argument("--splits-only", action="store_true", help="Prepare Train90 without accessing Expert Runs")
     args = parser.parse_args()
     old, new = [load_config(f"configs/experiments/appworld-v{v}.yaml", "expert_sft", args.local)
                 for v in (2, 3)]
     bind_v2_inputs(old, expert=True)
     old["training"]["expert_root"] = str(expert_root(old))
     prepare_splits(old, new, args.apply)
+    if args.splits_only:
+        return
     bind_v2_inputs(new, expert=True)
     batches = [source_round(old, new, n) for n in range(1, 7)]
     if len({r["id"] for batch in batches for r in batch}) != 144:

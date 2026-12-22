@@ -30,7 +30,10 @@ def round_finished(state, n):
 
 def student_at(root, config, n, *, required=True):
     check_round(n)
-    if n == 0:
+    if config.get("reuse_v3") and n == config["resolved_source"]["student"]["round"]:
+        source = config["resolved_source"]["student"]
+        path, iteration = source["checkpoint"], source["iteration"]
+    elif n == 0:
         path, iteration = config["student"].get("model_path"), None
     else:
         record = root / f"checkpoints/round_{n:03}/checkpoint.json"

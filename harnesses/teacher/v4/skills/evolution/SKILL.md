@@ -1,0 +1,1 @@
+Use the evidence to decide which part of the teaching process, if any, needs to change. Reconsider earlier decisions in light of their consequences. Express revisions as transferable guidance with an observable prediction. Retain useful guidance when the evidence for changing it is weak.

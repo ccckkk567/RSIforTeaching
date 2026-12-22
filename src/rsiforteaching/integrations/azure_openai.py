@@ -49,10 +49,12 @@ def prepare(messages, tools, encoding):
 
 
 def cache_blocks(system, payload, cuts, encoding):
+    if not cuts:
+        return payload
     blocks, start = [], 0
     system_tokens = len(encoding.encode_ordinary(system))
     for end in cuts:
-        if system_tokens + len(encoding.encode_ordinary(payload[:end])) < 1024:
+        if not blocks and system_tokens + len(encoding.encode_ordinary(payload[:end])) < 1024:
             continue
         blocks.append({"type": "input_text", "text": payload[start:end],
                        "prompt_cache_breakpoint": {"mode": "explicit"}})

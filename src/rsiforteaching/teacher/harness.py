@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from rsiforteaching.config import is_v2
+from rsiforteaching.config import is_v2, round_teaching
 from rsiforteaching.attempts import current_attempt, utc_now
 from rsiforteaching.data.records import Response
 from rsiforteaching.integrations.teacher_provider import generate
@@ -123,10 +123,10 @@ class Teacher:
             if purpose == "expert" and self.explicit and not reply.issue:
                 try:
                     if options.get("text_format") is not None:
-                        if is_v2(self.config):
+                        if round_teaching(self.config):
                             from rsiforteaching.teacher.appworld_v2 import check_action, decode
-                            raw = decode(reply, "expert_action")
-                            check_action(raw["explanation"], raw["content"])
+                            raw = decode(reply, "expert_action", {"expert_action": options["text_format"]})
+                            check_action(raw["explanation"], raw["content"], self.runner)
                         reply.response = expert_response(reply.response)
                     validate_demonstration(reply.response, tools, self.runner)
                 except ValueError as error:

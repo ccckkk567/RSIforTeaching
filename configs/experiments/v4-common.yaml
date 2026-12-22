@@ -1,0 +1,56 @@
+# Shared V4 settings. The loader merges flat includes in order.
+name: v4
+method: ours
+seed: 42
+rounds: 9
+output_root: ../../outputs
+student:
+  enable_thinking: true
+  preserve_history_cot: false
+  context_length: 65536
+  generation: {temperature: 0.6, top_p: 0.95, top_k: 20, presence_penalty: 0}
+teacher:
+  v4_root: harnesses/teacher/v4
+  expert_format: json_schema
+  prompt_cache: explicit
+  sampling: {max_tokens: 16384, temperature: null, top_p: null}
+  stages:
+    expert: {effort: medium, max_tokens: 16384}
+    post: {effort: medium, max_tokens: 16384}
+    learning_selection: {effort: medium, max_tokens: 4096}
+    teaching_diagnosis: {effort: low, max_tokens: 8192}
+    learning_diagnosis: {effort: medium, max_tokens: 8192}
+    teaching_cohort: {effort: high, max_tokens: 16384}
+    learning_cohort: {effort: high, max_tokens: 16384}
+    evolution: {effort: high, max_tokens: 32768}
+training:
+  mode: b1
+  pool: round
+  epochs: 1
+  batch: 16
+  micro_batch_size: 1
+  sequence_length: 65536
+  bf16: true
+  optimizer: adam
+  lr: 5.0e-6
+  min_lr: 1.0e-6
+  lr_decay_style: constant
+  lr_warmup_fraction: null
+  lr_warmup_iters: 3
+  weight_decay: 0.1
+  adam_beta1: 0.9
+  adam_beta2: 0.98
+  clip_grad: 1.0
+  save_interval: round
+interaction: {format_corrections: 0}
+teaching: {concurrency: 4, timeout_sec: 3600, command_timeout_sec: 60, round_shuffle_seed: 42}
+evaluation:
+  concurrency: 16
+  timeout_sec: 3600
+  command_timeout_sec: 60
+  independent_dev: false
+  official_dev_rounds: []
+  run_test: true
+learning:
+  reflection_concurrency: 4
+  skills_budget: {teaching: 4000, reflection: 2000, evolution: 2000}

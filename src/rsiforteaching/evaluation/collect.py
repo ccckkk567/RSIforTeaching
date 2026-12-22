@@ -10,7 +10,7 @@ from pathlib import Path
 import yaml
 
 from rsiforteaching.evaluation import v2_results
-from rsiforteaching.config import is_v2, check_ancestors, run_dir
+from rsiforteaching.config import is_v2, is_v4, check_ancestors, run_dir
 from rsiforteaching.evaluation.metrics import COST_KEYS, USAGE_FIELDS, saved_score, summarize, teacher_costs
 from rsiforteaching.state import read, write
 from rsiforteaching.workflows.sources import workflow_config
@@ -31,7 +31,7 @@ COLUMNS = {
                "intervention_rate", "cost_source", "teaching_total", "teaching_passed", "student", "teacher_act", "revise", "expert_responses",
                "sft_samples", "versions_used", "teacher_end_version", "hf_path", "iteration", "training_seconds"),
     "evaluations": ("run_id", "eval_id", "kind", "source_method", "source_round", "checkpoint", "split",
-                    "data_source", "total", "success_rate", "tgc_percent", "sgc_percent", "metrics_path", "shared_from", "by_type"),
+                    "data_source", "total", "success_rate", "tgc_percent", "sgc_percent", "sr_percent", "score", "metrics_path", "shared_from", "by_type"),
     "costs": ("run_id", "cost_source", "consumers", *COST_KEYS, "calls", "failures", "usage_calls", *USAGE_FIELDS,
               *(field + "_calls" for field in USAGE_FIELDS)),
 }
@@ -72,7 +72,8 @@ def evaluation_row(run_id, path, split, method, n, eval_id=None, checkpoint=None
                 source_method=method, source_round=n, checkpoint=report["student"], split=split,
                 data_source=report.get("data_source", split), total=report["total"],
                 success_rate=report["success_rate"], tgc_percent=report.get("tgc_percent"),
-                sgc_percent=report.get("sgc_percent"), metrics_path=str(path),
+                sgc_percent=report.get("sgc_percent"), sr_percent=report.get("sr_percent"),
+                score=report.get("score"), metrics_path=str(path),
                 shared_from=report.get("shared_from"),
                 by_type=json.dumps(report["by_type"], sort_keys=True) if "by_type" in report else None)
 
@@ -117,6 +118,8 @@ def workflow_rows(root, config):
                            iteration=training.get("iteration"), training_seconds=training.get("seconds")))
     costs = cost_rows(summary["teacher_costs"], root, [run_id])
     run = run_row(root, config, summary)
+    if is_v4(config):
+        run["protocol"] = config["protocol"]
     if is_v2(config):
         v2_results.decorate(summary, run, rounds, evaluations)
     return dict(runs=[run], rounds=rounds, evaluations=evaluations, costs=costs)
@@ -260,6 +263,16 @@ def collect(root, out=None):
               logical_teaching=sum(r["teaching_total"] for r in tables["rounds"]),
               collected_teaching=sum(collected.values()),
               sft_rounds=sum(bool(r["E2_path"]) for r in tables["rounds"])))
+    v4_runs = {r["run_id"]: r for r in tables["runs"] if is_v4(r)}
+    if v4_runs:
+        if not v2:
+            columns["runs"] += ("protocol",)
+        main = [dict(row, benchmark=run["benchmark"], student=run["student"], seed=run["seed"])
+                for row in tables["evaluations"]
+                if (run := v4_runs.get(row["run_id"])) and run["stage"] == "done"
+                and row["kind"] == "workflow" and row["split"] in ("test", "test_challenge")
+                and row["source_round"] == (0 if run["method"] == "base" else 9)]
+        write(output / "v4.json", dict(main=main))
     if v2 or any("retries" in row for row in tables["costs"]):
         columns["costs"] += ("retries",)
     for name, fields in columns.items():

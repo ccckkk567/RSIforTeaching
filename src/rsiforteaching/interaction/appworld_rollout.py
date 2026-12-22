@@ -1,8 +1,8 @@
-"""One persistent AppWorld session. Only the final selection reaches execute()."""
+"""Accepted-response loop for native text environments."""
 import asyncio
 import re
 
-from rsiforteaching.config import is_v2
+from rsiforteaching.config import is_v2, round_teaching
 from rsiforteaching.data.dataset import supervised_messages
 from rsiforteaching.student.harness import build_request, token_length, visible_output
 
@@ -26,6 +26,11 @@ def python_action(answer):
 
 async def run_rollout(history, config, checkpoint, phase, choose, worker, recorder):
     teaching = phase == "teaching"
+    shop = config.get("benchmark", {}).get("runner") == "webshop"
+    if shop:
+        from rsiforteaching.integrations.webshop import native_action
+    else:
+        native_action = python_action
     student = config["student"]
     limits = config["teaching" if teaching else "evaluation"]
     chars = config["interaction"]["tool_output_chars"]
@@ -34,9 +39,9 @@ async def run_rollout(history, config, checkpoint, phase, choose, worker, record
     pending = None
 
     async def execute(index, action, answer):
-        result = await worker("step", code=action)
+        result = await worker("step", **({"action": action} if shop else {"code": action}))
         if type(result["completed"]) is not bool or not isinstance(result["observation"], str):
-            raise ValueError("Invalid AppWorld step response")
+            raise ValueError("Invalid environment step response")
         output = visible_output(result["observation"], chars, original_chars=result.pop("original_chars", None))
         recorder.observation(index, None, {**result, "action": action, "observation": output})
         history.extend([answer.message(), {"role": "user", "content": "Observation:\n" + output}])
@@ -51,12 +56,12 @@ async def run_rollout(history, config, checkpoint, phase, choose, worker, record
                 if size + request.generation["max_tokens"] > student["context_length"]:
                     stop = "context_limit"
                     break
-                budget_args = (i, limits["max_steps"]) if teaching and is_v2(config) else ()
+                budget_args = (i, limits["max_steps"]) if teaching and round_teaching(config) else ()
                 selection = await choose(request, *budget_args)
                 answer = selection.accepted
                 if not selection.issue:
                     try:
-                        action = python_action(answer)
+                        action = native_action(answer)
                     except ValueError as error:
                         selection.issue_kind, selection.issue = "format", str(error)
                 if teaching and not selection.issue:
@@ -91,6 +96,9 @@ async def run_rollout(history, config, checkpoint, phase, choose, worker, record
             pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
         raise
+    if shop:
+        score = await worker("evaluate", independent=not teaching)
+        return dict(stop=stop, detail=detail, completed=completed, **score)
     v2 = is_v2(config)
     score = await worker("evaluate", **({"counts": True} if v2 else {}))
     return dict(stop=stop, detail=detail, completed=completed, success=score["success"],

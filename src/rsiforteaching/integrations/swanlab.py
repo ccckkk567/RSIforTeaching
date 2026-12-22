@@ -21,12 +21,18 @@ def _evaluation(entry, split):
         return {}
     payload = {f"student/{split}_success_rate": report["success_rate"],
                f"student/{split}_invalid": report["invalid"]}
+    for key in ("tgc_percent", "sgc_percent", "sr_percent", "score"):
+        if key in report:
+            payload[f"student/{split}_{key}"] = report[key]
     _tokens(payload, entry["usage"], f"student.{split}", f"cost/student_{split}")
     return payload
 
 
 def round_scalars(entry, method):
     payload = _evaluation(entry, "dev")
+    for split in ("dev_before", "dev_after"):
+        if split in entry["student_performance"]:
+            payload.update(_evaluation(entry, split))
     if entry["round"] == 0 or method == "base":
         return payload
     teaching = entry["teaching"]
@@ -81,6 +87,8 @@ class SwanLabReporter:
                     self.log(payload, n)
             if self.enabled and include_test and entry["student_performance"]["test"] is not None:
                 payload = _evaluation(entry, "test")
+                if "test_challenge" in entry["student_performance"]:
+                    payload.update(_evaluation(entry, "test_challenge"))
                 _tokens(payload, summary["usage"], "teacher.", "total_cost/teacher")
                 self.log(payload, n)
 
