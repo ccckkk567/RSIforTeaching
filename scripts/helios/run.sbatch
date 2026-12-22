@@ -30,6 +30,13 @@ if [[ ${job[6]} == harbor ]]; then
 fi
 export RSI_RUN_ROOT=${job[0]} RSI_OUTPUT_ROOT=${job[1]} RSI_INFERENCE_GPUS=${job[2]} RSI_TRAINING_GPUS=${job[3]}
 export RSI_SLIME=${job[4]} RSI_MODEL=${job[5]} RSI_RUNNER=${job[6]}
+if [[ $1 == evaluate-round ]]; then
+    # Resolve the actual checkpoint only after the training job succeeds.
+    while [[ $1 != -- ]]; do shift; done
+    shift
+    set -- evaluate --source-run "$RSI_RUN_ROOT" "$@"
+    unset RSI_PREDECESSOR
+fi
 export RSI_GPU_COMPONENT=${SLURM_JOB_ID_HET_GROUP_1:?Missing GPU component job ID}
 [[ $RSI_GPU_COMPONENT =~ ^[0-9]+$ ]] || { echo 'Invalid GPU component ID' >&2; exit 1; }
 nodes=$(scontrol show hostnames "${SLURM_JOB_NODELIST_HET_GROUP_1:?Missing GPU component nodes}")

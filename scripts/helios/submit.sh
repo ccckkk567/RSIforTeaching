@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-(( $# )) || { echo 'Usage: submit.sh run|teach|train|export-sft|evaluate|check ...' >&2; exit 2; }
+(( $# )) || { echo 'Usage: submit.sh run|teach|train|export-sft|evaluate|evaluate-round|check ...' >&2; exit 2; }
 export RSI_REPO=$(cd -- "$(dirname -- "$0")/../.." && pwd -P)
 source "$RSI_REPO/scripts/helios/cpu-modules.sh"
 export PYTHONPATH="$RSI_REPO/src${PYTHONPATH:+:$PYTHONPATH}"
@@ -49,8 +49,12 @@ done
 dependency=()
 if [[ -n ${RSI_PREDECESSOR:-} ]]; then
     [[ $RSI_PREDECESSOR =~ ^[1-9][0-9]*$ ]] || exit 2
-    dependency=(--dependency="afterany:$RSI_PREDECESSOR")
-    vars+=,RSI_PREDECESSOR
+    if [[ $1 == evaluate-round ]]; then
+        dependency=(--dependency="afterok:$RSI_PREDECESSOR" --kill-on-invalid-dep=yes)
+    else
+        dependency=(--dependency="afterany:$RSI_PREDECESSOR")
+        vars+=,RSI_PREDECESSOR
+    fi
 fi
 id=$(sbatch "${dependency[@]}" --parsable --export="$vars" --chdir="$PWD" --output="$logs/%j.out" \
     --job-name=rsi-helios --partition=plgrid --account=plggdvps01-cpu --qos=normal \

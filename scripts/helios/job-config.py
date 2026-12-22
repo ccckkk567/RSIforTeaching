@@ -14,19 +14,19 @@ def main():
         raise ValueError("Use a workflow venv installed from this Helios checkout")
     stage, *arguments = sys.argv[1:]
     parser = argparse.ArgumentParser(allow_abbrev=False)
-    if stage == "check":
+    if stage in ("check", "evaluate-round"):
         if "--" not in arguments or arguments[-1] == "--":
-            parser.error("check requires -- COMMAND [ARGS ...]")
+            parser.error(f"{stage} requires arguments after --")
         arguments = arguments[:arguments.index("--")]
     if stage in ("train", "export-sft"):
         parser.add_argument("--run-dir", required=True, type=Path)
         args, _ = parser.parse_known_args(arguments)
         root = args.run_dir.resolve(strict=True)
         config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
-    elif stage in ("run", "teach", "evaluate", "check"):
+    elif stage in ("run", "teach", "evaluate", "evaluate-round", "check"):
         parser.add_argument("--config", required=True)
         parser.add_argument("--local", required=True)
-        parser.add_argument("--method")
+        parser.add_argument("--method", required=stage == "evaluate-round")
         parser.add_argument("--student")
         parser.add_argument("--seed", type=int)
         parser.add_argument("--name")
