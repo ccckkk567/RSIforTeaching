@@ -3,7 +3,8 @@ from pathlib import Path
 
 from rsiforteaching.data.trajectory import Trajectory
 from rsiforteaching.state import read, rows, write
-from rsiforteaching.teacher import v5
+from rsiforteaching.teacher import v5, v6
+from rsiforteaching.config import is_v6, paired_version
 from .appworld_rollout import run_rollout
 from .controller import choose
 
@@ -60,6 +61,7 @@ async def teach(report, config, worker, student, teacher):
     directory = Path(report["directory"])
     task, checkpoint = report["task"], report["student"]
     limit = config["teaching"]["max_steps"]
+    protocol = v6 if is_v6(config) else v5
     interactive = student is not None
     task_file = directory / "task.json"
     identity = dict(task_id=task, student=checkpoint, teacher_version=report["teacher_version"],
@@ -73,7 +75,7 @@ async def teach(report, config, worker, student, teacher):
     else:
         first = (await worker("start", task_id=task))["initial_observation"]
         write(task_file, dict(**identity, initial_observation=first))
-    history = [dict(role="system", content="\n".join(config["v5_inputs"]["solver"])),
+    history = [dict(role="system", content="\n".join(config[paired_version(config) + "_inputs"]["solver"])),
                dict(role="user", content=first)]
     final = directory / "agent.json"
     plan_file = directory / "intervention.json"
@@ -99,34 +101,55 @@ async def teach(report, config, worker, student, teacher):
                 raise ValueError("Invalid student verdict")
             write(marker, attempt)
         report.update(student_success=attempt["success"], demo_success=None, start_step=None)
-        if attempt["success"]:
+        if config["method"] == "self_training" or attempt["success"] and not is_v6(config):
             if not final.exists():
                 fresh(directory)
             return read(final) if final.exists() else attempt
-        report["demo_success"] = False
-        if not final.exists():
+        if not is_v6(config):
+            report["demo_success"] = False
+        if final.exists() and not plan_file.exists():
+            if is_v6(config):
+                report["decision"] = "invalid"
+            return read(final)
+        if is_v6(config) or not final.exists():
             trace = public_trace(attempt_dir, attempt)
             choices = boundaries(trace["timeline"], limit)
+            if is_v6(config):
+                trace.pop("detail")
+                total = sum(s["executed"] for s in trace["timeline"])
+                if attempt["success"]:
+                    choices.append(total)
             if not plan_file.exists():
                 try:
-                    plan = await v5.intervene(teacher, dict(initial_observation=first, **trace), choices, limit)
+                    plan = await protocol.intervene(teacher, dict(initial_observation=first, **trace), choices, limit)
                 except v5.InvalidReply as error:
                     fresh(directory)
+                    if is_v6(config):
+                        report["decision"] = "invalid"
                     return dict(stop="invalid_intervention", detail=str(error), completed=False, success=False)
                 write(plan_file, plan)
             else:
                 plan = read(plan_file)
             start = plan["start_step"]
+            if is_v6(config):
+                decision = v6.decision(plan, choices, attempt["success"], total)
+                report.update(decision=decision, start_step=start)
+                if decision in ("skip", "retain"):
+                    if final.exists():
+                        return read(final)
+                    fresh(directory)
+                    return attempt if decision == "retain" else dict(stop="skipped", completed=False, success=False)
             if type(start) is not int or start not in choices:
                 raise ValueError(f"Invalid saved intervention at {directory}")
-            await restore(worker, task, history, trace["timeline"][:start], config)
+            if not final.exists():
+                await restore(worker, task, history, trace["timeline"][:start], config)
         if plan_file.exists():
             report["start_step"] = start if plan is not None else read(plan_file)["start_step"]
     elif loaded and not final.exists():
         await restore(worker, task, history, [], config)
 
     async def action(request, index, maximum):
-        return await v5.demonstrate(teacher, request, index, maximum, plan)
+        return await protocol.demonstrate(teacher, request, index, maximum, plan)
 
     if final.exists():
         agent = read(final)

@@ -3,7 +3,7 @@ from pathlib import Path
 
 import yaml
 
-from rsiforteaching.config import is_v2, is_v5, paired_protocol
+from rsiforteaching.config import is_v2, is_v6, student_first, paired_protocol
 from rsiforteaching.state import read, rows
 from rsiforteaching.workflows.sources import record_teacher_version, round_finished, student_at, teacher_at
 
@@ -225,7 +225,7 @@ def summarize(root, config=None):
 
     for directory in (root / "rollouts").glob("*/"):
         result_path = directory / "result.json"
-        if config and is_v5(config):
+        if config and student_first(config):
             if not result_path.is_file():
                 continue
             result = read(result_path)
@@ -244,7 +244,7 @@ def summarize(root, config=None):
             version = result.get("teacher_version")
             if status in ("passed", "failed") and version not in (None, ""):
                 entry["teacher_evolution"]["versions_used"][str(version)] += 1
-        if config and is_v5(config) and "student_success" in result:
+        if config and student_first(config) and "student_success" in result:
             attempts[result["round"]].append(result)
             count_log(directory / "attempt", entry, "teaching")
             for step in rows(directory / "attempt/trajectory.jsonl"):
@@ -289,7 +289,7 @@ def summarize(root, config=None):
                 **brief, "invalid": invalid, "metrics_path": str(path)}
         for log in batch.glob("rollouts/*/teaching_log.jsonl"):
             result_path = log.parent / "result.json"
-            if (log.parent / "failure.json").exists() and not (config and is_v5(config) and result_path.exists()):
+            if (log.parent / "failure.json").exists() and not (config and student_first(config) and result_path.exists()):
                 continue
             trial = report
             if trial is None and result_path.exists():
@@ -321,10 +321,10 @@ def summarize(root, config=None):
         if record.get("mode") == "unified":
             key = "unified"
             evolution["changed_slots"] = record["changed_slots"]
-            if config and is_v5(config):
+            if config and student_first(config):
                 evolution.update({k: record[k] for k in ("version_before", "version_after", "changes",
                                   "inspections", "learning_signal", "facts", "reason")})
-                evolution["corrections"] += int(bool(record["corrections"]))
+                evolution["corrections"] = evolution.get("corrections", 0) + int(bool(record["corrections"]))
         elif record.get("retry_of"):
             key = "retries"
         else:
@@ -351,7 +351,7 @@ def summarize(root, config=None):
         teaching = entry["teaching"]
         used_collection = (entry["data"] or n < state["round"]
                            or n == state["round"] and state["stage"] != "teaching")
-        if (n and config and (used_collection or not (v2 or is_v5(config)))
+        if (n and config and (used_collection or not (v2 or student_first(config)))
                 and (external := config.get("training", {}).get("expert_root"))):
             path = Path(external) / f"round_{n:03}" / "collection.json"
             if path.exists():
@@ -361,14 +361,22 @@ def summarize(root, config=None):
                 teaching_successes += teaching["demonstrations"]
                 entry["behavior"]["expert_responses"] = info["expert_responses"]
                 actions["expert"] += info["expert_responses"]
-        if config and is_v5(config) and n:
+        if config and student_first(config) and n:
             from rsiforteaching.workflows.improvement import teaching_stats, exposure_summary
-            if config["method"] in ("ours", "static_teaching"):
+            if is_v6(config):
+                from rsiforteaching.workflows import episode_evidence
+                if config["method"] in ("ours", "static_teaching", "self_training"):
+                    teaching.update(episode_evidence.teaching_stats(attempts[n]))
+                    teaching["demonstrations"] = teaching["passed_demos"]
+            elif config["method"] in ("ours", "static_teaching"):
                 teaching.update(teaching_stats(attempts[n]))
             exposure_path = root / f"checkpoints/round_{n:03}/exposure.json"
             if exposure_path.exists():
                 records = read(exposure_path)
-                teaching.update(exposure_summary(records))
+                if is_v6(config):
+                    teaching.update(episode_evidence.exposure_summary(records, root/f"datasets/round_{n:03}/train.jsonl"))
+                else:
+                    teaching.update(exposure_summary(records))
                 teaching["updated_at_zero"] = sum(0 in r["updated"]["steps"] for r in records.values())
         teaching["success_rate"] = teaching["passed"] / teaching["total"] if teaching["total"] else None
         counts = entry["behavior"]["counts"]
@@ -380,7 +388,7 @@ def summarize(root, config=None):
             entry["complete"] = state["stage"] == "done" and all(
                 entry["student_performance"].get(split) and not entry["student_performance"][split]["invalid"]
                 for split in config["evaluation"]["final_splits"])
-            if is_v5(config):
+            if student_first(config):
                 entry["complete"] &= bool(entry["student_performance"]["test"]
                                           and entry["student_performance"]["test"]["total"] == 500)
         if not v2 and config and config.get("evaluation", {}).get("independent_dev"):

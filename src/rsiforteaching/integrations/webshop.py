@@ -17,6 +17,10 @@ def action(text):
     return match[0]
 
 
+def action_kind(content):
+    return action(content).partition("[")[0]
+
+
 def native_action(answer):
     if not answer or answer.tool_calls:
         raise ValueError("Expected a text action")

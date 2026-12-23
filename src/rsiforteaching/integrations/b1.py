@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from rsiforteaching.attempts import current_attempt
-from rsiforteaching.config import is_v4, paired_protocol, student_environment
+from rsiforteaching.config import is_v4, is_v6, paired_protocol, student_environment
 from rsiforteaching.data.expert import ordered_tasks
 from rsiforteaching.integrations.slime import check_resume, consumption, launch, training_command
 from rsiforteaching.state import read, rows, write
@@ -222,18 +222,23 @@ async def segment(root, cfg, dataset, n, *, replay_source=None):
         if result["end"]:
             verify_hf(Path(result["inference_model_path"]))
         return result
-    plan, stream = prepare(root, dataset, n, cfg["student"]["model_path"],
-                           first_round=n if replay_source else 1)
+    reset = is_v6(cfg)
+    model = dataset["student"] if reset else cfg["student"]["model_path"]
+    plan, stream = prepare(root, dataset, n, model,
+                           first_round=n if reset or replay_source else 1)
     start, end = plan["start"], plan["end"]
-    if not replay_source and n > 1 and read(published(root, n-1))["end"] != start:
+    if not reset and not replay_source and n > 1 and read(published(root, n-1))["end"] != start:
         raise ValueError(f"{root} R{n}: unpublished previous boundary {start}")
-    directory = root / "checkpoints/stream"
+    directory = path.parent if reset else root / "checkpoints/stream"
     directory.mkdir(parents=True, exist_ok=True)
     save = directory / "megatron"
     tracker = save / "latest_checkpointed_iteration.txt"
     current = int(tracker.read_text().strip()) + 1 if tracker.exists() else 0
     if current not in (start, end) or tracker.exists() and current <= 0:
         raise ValueError(f"{root} R{n}: expected B1 cursor {start} or {end}, got {current}")
+    ledger = directory / "consumption.jsonl"
+    if reset and not tracker.exists() and ledger.exists():
+        ledger.rename(current_attempt.get() / "interrupted-consumption.jsonl")
     prior = consumption(directory, 0, start, 16)
     marker = path.with_name("training_attempt.json")
     label = f"train-seg-R{n:02}"
@@ -277,6 +282,6 @@ async def segment(root, cfg, dataset, n, *, replay_source=None):
         counts.setdefault(task, empty_exposure(is_v4(cfg) and cfg["method"] != "expert_sft", paired_protocol(cfg)))
     write(path.with_name("exposure.json"), counts)
     write(path, result)
-    if not replay_source:
+    if not reset and not replay_source:
         prune(root, n, result, retain_source=paired_protocol(cfg))
     return result

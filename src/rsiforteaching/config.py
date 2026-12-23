@@ -36,7 +36,7 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
     config = merge(config, spec)
     if local:
         config = merge(config, load(Path(local)))
-        if is_v5(spec) and not is_v5(config):
+        if student_first(spec) and spec["protocol"] != config["protocol"]:
             raise ValueError("Remove the old protocol override from --local")
     for field in ("standalone", "resolved_source"):
         if field in config:
@@ -68,9 +68,17 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
                 or not config["evaluation"]["run_test"] or config["evaluation"]["final_splits"] != finals
                 or config["evaluation"].get("shared_r0_run") or config["evaluation"].get("independent_dev")):
             raise ValueError("Expected the fixed nine-round schedule and independent final tests")
-    if is_v5(config):
+    if student_first(config):
         env = config["benchmark"]
-        for field, maximum in (("policy_chars", 1500), ("max_inspections", 10)):
+        limits = {"max_inspections": 10}
+        if is_v5(config):
+            limits["policy_chars"] = 1500
+        else:
+            training = dict(optimizer="adam", lr=5e-6, min_lr=5e-6, weight_decay=0.1,
+                            adam_beta1=0.9, adam_beta2=0.98, clip_grad=1.0)
+            if any(config["training"].get(k) != v for k, v in training.items()):
+                raise ValueError("Expected V6 Adam and learning rate settings")
+        for field, maximum in limits.items():
             value = config["learning"][field]
             if type(value) is not int or not 1 <= value <= maximum:
                 raise ValueError(f"Expected learning.{field} between 1 and {maximum}")
@@ -81,13 +89,13 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
                 or config["teacher"]["prompt_cache"] != "ordered" or config["evaluation"]["official_dev_rounds"]
                 or any(config[k]["max_steps"] != 15 for k in ("teaching", "evaluation"))
                 or config["interaction"]["format_corrections"] != 0):
-            raise ValueError("Expected WebShop V5 splits, action budget and automatic caching")
+            raise ValueError("Expected fixed WebShop splits, action budget and automatic caching")
     if round_teaching(config):
         if (config["teacher"]["expert_format"] != "json_schema" or config["teacher"]["task_reasoning"] != "explicit"
                 or config["teacher"]["provider"] != "azure_responses"):
             raise ValueError("Expected explicit Azure teacher")
         if (any(config[k]["concurrency"] < 1 for k in ("teaching", "evaluation"))
-                or not is_v5(config) and config["learning"]["reflection_concurrency"] < 1):
+                or not student_first(config) and config["learning"]["reflection_concurrency"] < 1):
             raise ValueError("Positive concurrency required")
         if any(config["training"].get(k) != v for k, v in dict(batch=16, mode="b1", epochs=1, pool="round",
                 lr_decay_style="constant", lr_warmup_iters=3, lr_warmup_fraction=None, save_interval="round").items()):
@@ -116,7 +124,8 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
     else:
         weight = model.get("model_path")
     model["model_path"] = str((path.parent / os.path.expandvars(weight)).resolve()) if weight else None
-    if config["method"] not in ("ours", "base", "expert_sft", "static_teaching"):
+    if config["method"] not in ("ours", "base", "expert_sft", "static_teaching") and not (
+            is_v6(config) and config["method"] == "self_training"):
         raise ValueError("Unknown method")
     if config.get("teacher", {}).get("prompt_cache", "legacy") not in ("legacy", "ordered", "explicit"):
         raise ValueError("teacher.prompt_cache must be legacy, ordered or explicit")
@@ -124,7 +133,7 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
         config[key] = str((path.parent / os.path.expandvars(config[key])).resolve())
     if round_teaching(config):
         teacher = config["teacher"]
-        key = "v5_root" if is_v5(config) else "v4_root" if is_v4(config) else "v2_root"
+        key = paired_version(config) + "_root" if paired_protocol(config) else "v2_root"
         teacher[key] = str((Path(config["project"]) / os.path.expandvars(teacher[key])).resolve())
     if skills := config.get("teacher", {}).get("seed_skills_dir"):
         config["teacher"]["seed_skills_dir"] = str((path.parent / os.path.expandvars(skills)).resolve())
@@ -148,9 +157,21 @@ def is_v5(config):
     return config.get("protocol") == "webshop_v5"
 
 
+def is_v6(config):
+    return config.get("protocol") == "webshop_v6"
+
+
+def student_first(config):
+    return is_v5(config) or is_v6(config)
+
+
+def paired_version(config):
+    return "v6" if is_v6(config) else "v5" if is_v5(config) else "v4"
+
+
 def paired_protocol(config):
     """Final tests only, paired feedback for Ours after effective updates."""
-    return is_v4(config) or is_v5(config)
+    return is_v4(config) or student_first(config)
 
 
 def is_v2(config):

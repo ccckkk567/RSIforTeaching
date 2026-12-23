@@ -1,9 +1,10 @@
 import os
+from itertools import islice
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import json
 
-from rsiforteaching.config import is_v2, is_v4, is_v5, round_teaching
+from rsiforteaching.config import is_v2, is_v4, is_v5, is_v6, round_teaching
 from rsiforteaching.data.expert import expert_data, ordered_tasks
 from rsiforteaching.data.records import Response
 from rsiforteaching.data.trajectory import steps
@@ -29,6 +30,36 @@ def examples(report):
         metadata.update({k: step[k] for k in ("reasoning_source", "content_prefix_source", "tool_calls_source")
                          if step.get(k) is not None})
         yield {"messages": messages, "tools": request["tools"], "metadata": metadata}
+
+
+def episode_examples(report, expert):
+    """Read each target from the execution that actually generated it."""
+    folder = Path(report["directory"])
+    parts = []
+    if not expert:
+        prefix = report["start_step"] if report["demo_success"] else None
+        parts.append((folder/"attempt", "student", prefix))
+    if expert or report["demo_success"]:
+        parts.append((folder, "expert" if expert else "teacher_act", None))
+    samples = []
+    terminal = False
+    for path, source, count in parts:
+        actions = [e for e in rows(path/"trajectory.jsonl") if e["event"] == "observation"][:count]
+        targets = examples(dict(report, directory=str(path)))
+        if count is not None:
+            targets = islice(targets, count)
+        if count is not None and len(actions) != count:
+            raise ValueError("Missing student prefix")
+        for event, sample in zip(actions, targets, strict=True):
+            meta = sample["metadata"]
+            if (terminal or meta["step_index"] != len(samples) or event["step_index"] != len(samples)
+                    or meta["response_source"] != source):
+                raise ValueError("Mismatched episode step or source")
+            terminal = event["result"]["completed"]
+            samples.append(sample)
+    if not terminal or not actions:
+        raise ValueError("Incomplete learning episode")
+    return samples
 
 
 def export_sft_dataset(root, config, n, length=token_length):
@@ -59,6 +90,9 @@ def export_sft_dataset(root, config, n, length=token_length):
     else:
         raise ValueError(f"Unknown demonstration pool {pool}")
     stepwise = round_teaching(config)
+    if is_v6(config):
+        by_task = {r["task"]: r for r in selected if r["task_success"]}
+        selected = [by_task[t] for t in ordered_tasks(config, n) if t in by_task]
     if is_v5(config) and not collection:
         by_task = {r["task"]: r for r in selected if r.get("demo_success") is True}
         selected = [by_task[t] for t in ordered_tasks(config, n) if t in by_task]
@@ -88,7 +122,13 @@ def export_sft_dataset(root, config, n, length=token_length):
                 if collection and report != entry:
                     raise ValueError(f"Changed expert result: {entry['id']}")
                 indices = []
-                if stepwise:
+                samples = examples(report)
+                if is_v6(config):
+                    if report != entry or report["round"] != n:
+                        raise ValueError("Changed V6 learning episode")
+                    samples = episode_examples(report, bool(collection))
+                    targets = set(range(len(samples)))
+                elif stepwise:
                     source = Path(report["directory"])
                     executed = {e["step_index"] for e in rows(source / "trajectory.jsonl")
                                 if e["event"] == "observation"}
@@ -97,7 +137,7 @@ def export_sft_dataset(root, config, n, length=token_length):
                         raise ValueError("Cannot supervise an unexecuted step")
                     if selection and not targets:
                         continue
-                for sample in examples(report):
+                for sample in samples:
                     if stepwise and sample["metadata"]["step_index"] not in targets:
                         continue
                     if is_v5(config):

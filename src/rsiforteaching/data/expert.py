@@ -1,5 +1,5 @@
 """Shared expert collections have no StudentService or training state."""
-from rsiforteaching.config import comparable_config, is_v2, is_v5, paired_protocol, round_teaching
+from rsiforteaching.config import comparable_config, is_v2, is_v5, paired_version, student_first, paired_protocol, round_teaching
 from pathlib import Path
 
 import yaml
@@ -104,16 +104,16 @@ def expert_data(config, n):
         raise ValueError(f"Wrong expert origin or format: {root}")
     if paired_protocol(config):
         saved = yaml.safe_load((root / "config.yaml").read_text(encoding="utf8"))
-        inputs = "v5_inputs" if is_v5(config) else "v4_inputs"
+        inputs = paired_version(config) + "_inputs"
         bound = saved.get("v2_inputs") or saved[inputs]
-        if is_v5(config) and (
+        if student_first(config) and (
                 not (config["teacher"].get("model") or "").strip()
                 or bound["splits"]["train"] != config[inputs]["splits"]["train"]
                 or any(saved["benchmark"][k] != config["benchmark"][k] for k in ("world_seed", "observation_mode"))
                 or saved["interaction"]["tool_output_chars"] != config["interaction"]["tool_output_chars"]
                 or saved["teacher"]["sampling"] != config["teacher"]["sampling"]
-                or any(bound["prompts"][k] != config[inputs]["prompts"][k] for k in ("expert", "action"))):
-            raise ValueError(f"Incompatible V5 Expert source or missing --local teacher.model: {root}")
+                or is_v5(config) and any(bound["prompts"][k] != config[inputs]["prompts"][k] for k in ("expert", "action"))):
+            raise ValueError(f"Incompatible WebShop Expert source or missing --local teacher.model: {root}")
         if (saved["protocol"] != info["protocol"] or saved["student"]["variant"] != "qwen3.5-4B"
                 or saved["benchmark"]["version"] != config["benchmark"]["version"]
                 or bound["solver"] != config[inputs]["solver"]

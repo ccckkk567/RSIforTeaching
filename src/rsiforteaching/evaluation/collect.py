@@ -10,7 +10,7 @@ from pathlib import Path
 import yaml
 
 from rsiforteaching.evaluation import v2_results
-from rsiforteaching.config import is_v2, is_v4, is_v5, paired_protocol, check_ancestors, run_dir
+from rsiforteaching.config import is_v2, is_v4, is_v5, is_v6, student_first, paired_protocol, check_ancestors, run_dir
 from rsiforteaching.evaluation.metrics import COST_KEYS, USAGE_FIELDS, saved_score, summarize, teacher_costs
 from rsiforteaching.state import read, write
 from rsiforteaching.workflows.sources import workflow_config
@@ -19,6 +19,8 @@ from rsiforteaching.workflows.sources import workflow_config
 IDENTITY = ("run_id", "experiment", "benchmark", "student", "method", "condition", "seed", "round", "stage")
 VOLUME = ("num_samples", "configured_epochs", "global_batch_size", "actual_updates", "consumed_samples",
           "effective_epochs", "dropped_samples", "consumed_supervised_tokens", "loss")
+V6_TRAINING = ("first_lr", "last_lr", "updated_at_zero", "updated_student_steps", "updated_teacher_steps",
+               "updated_student_tokens", "updated_teacher_tokens")
 EVOLUTION = ("fast", "slow", "unknown_trigger", "adopted", "no_op", "retries", "corrections")
 COLUMNS = {
     "runs": (*IDENTITY, "shared_r0_run", "expert_root", "job_ids", "gpu_seconds", "teacher_provider", "teacher_model", "prompt_cache", "thinking", "attempt_id",
@@ -52,7 +54,7 @@ def run_row(root, config, summary):
     student, teacher = source.get("student", {}), source.get("teacher", {})
     settings = config.get("teacher", {})
     row = {k: summary[k] for k in IDENTITY}
-    if config["method"] != "base":
+    if config["method"] not in ("base", "self_training"):
         row.update(teacher_provider=settings.get("provider", "tinker"), teacher_model=settings.get("model"),
                    prompt_cache=settings.get("prompt_cache", "legacy"))
     return dict(**row, shared_r0_run=config.get("evaluation", {}).get("shared_r0_run"),
@@ -106,7 +108,7 @@ def workflow_rows(root, config):
                            **{k: entry["teacher_evolution"].get(k, 0) for k in EVOLUTION},
                            E1_path=epochs.get("E1", {}).get("hf_path"), E2_path=epochs.get("E2", {}).get("hf_path"),
                            cost_source=entry["teaching"].get("cost_source", str(root) if n else None),
-                           intervention_rate=(entry["teaching"].get("intervention_rate") if is_v5(config)
+                           intervention_rate=(entry["teaching"].get("intervention_rate") if student_first(config)
                                               else (actions["teacher_act"] + actions["revise"]) / total if total else None),
                            demonstrations=entry["teaching"]["demonstrations"],
                            supervised_target_tokens=(entry["data"] or {}).get("supervised_target_tokens"),
@@ -117,6 +119,12 @@ def workflow_rows(root, config):
                            versions_used=json.dumps(entry["teacher_evolution"]["versions_used"], sort_keys=True),
                            teacher_end_version=entry["teacher_end_version"], hf_path=entry["hf_path"],
                            iteration=training.get("iteration"), training_seconds=training.get("seconds")))
+        if is_v6(config) and training:
+            teaching = entry["teaching"]
+            rounds[-1].update(first_lr=training.get("first_lr"), last_lr=training.get("last_lr"),
+                              updated_at_zero=teaching.get("updated_at_zero"))
+            for field in ("student_steps", "teacher_steps", "student_tokens", "teacher_tokens"):
+                rounds[-1]["updated_" + field] = teaching.get("updated", {}).get(field)
     costs = cost_rows(summary["teacher_costs"], root, [run_id])
     run = run_row(root, config, summary)
     if paired_protocol(config):
@@ -266,18 +274,31 @@ def collect(root, out=None):
               sft_rounds=sum(bool(r["E2_path"]) for r in tables["rounds"])))
     v4_runs = {r["run_id"]: r for r in tables["runs"] if is_v4(r)}
     v5_runs = {r["run_id"]: r for r in tables["runs"] if is_v5(r)}
-    if (v4_runs or v5_runs) and "protocol" not in columns["runs"]:
+    v6_runs = {r["run_id"]: r for r in tables["runs"] if is_v6(r)}
+    if v6_runs:
+        columns["rounds"] += V6_TRAINING
+    if (v4_runs or v5_runs or v6_runs) and "protocol" not in columns["runs"]:
         columns["runs"] += ("protocol",)
-    if v5_runs:
+    for filename, runs in (("v5.json", v5_runs), ("v6.json", v6_runs)):
+        if not runs:
+            continue
         main = [dict(row, benchmark=run["benchmark"], student=run["student"], seed=run["seed"],
                      method=run["method"])
                 for row in tables["evaluations"]
-                if (run := v5_runs.get(row["run_id"])) and run["stage"] == "done"
+                if (run := runs.get(row["run_id"])) and run["stage"] == "done"
                 and row["kind"] == "workflow" and row["split"] == "test" and row["total"] == 500
                 and row["source_method"] == run["method"] and row["score"] is not None
                 and row["sr_percent"] is not None
                 and row["source_round"] == run["round"] == (0 if run["method"] == "base" else 9)]
-        write(output / "v5.json", dict(main=main))
+        result = dict(main=main)
+        if filename == "v6.json":
+            result["test_manifest"] = "Reuses WebShop V5 Test-500, previously evaluated in V5."
+            result["training"] = [r for r in tables["rounds"] if r["run_id"] in runs and r["round"]]
+            result["teacher_usage"] = [
+                r for r in tables["costs"] if any(uid in runs for uid in json.loads(r["consumers"]))
+                or Path(r["cost_source"]).is_relative_to(base / "_expert/webshop_v6")
+            ]
+        write(output / filename, result)
     if v4_runs:
         main = [dict(row, benchmark=run["benchmark"], student=run["student"], seed=run["seed"])
                 for row in tables["evaluations"]

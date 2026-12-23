@@ -87,9 +87,21 @@ def proposal_view(reply, runner="appworld"):
 
 def validate(value, schema):
     if "anyOf" in schema:
-        if value is not None:
-            validate(value, schema["anyOf"][0])
-        return
+        if len(schema["anyOf"]) == 2 and schema["anyOf"][-1] == {"type": "null"}:
+            if value is not None:
+                validate(value, schema["anyOf"][0])
+            return
+        for option in schema["anyOf"]:
+            if option["type"] == "null":
+                if value is None:
+                    return
+                continue
+            try:
+                validate(value, option)
+                return
+            except ValueError:
+                continue
+        raise ValueError("Invalid value for structured alternatives")
     expected = {"object": dict, "array": list, "integer": int, "string": str}[schema["type"]]
     if type(value) is not expected or "enum" in schema and value not in schema["enum"]:
         raise ValueError(f"Invalid {schema['type']} field")

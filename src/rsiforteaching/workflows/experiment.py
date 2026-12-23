@@ -5,7 +5,7 @@ from pathlib import Path
 import yaml
 
 from rsiforteaching.attempts import attempt
-from rsiforteaching.config import (check_ancestors, comparable_config, is_v2, is_v4, is_v5,
+from rsiforteaching.config import (check_ancestors, comparable_config, is_v2, is_v4, is_v6, paired_version, student_first,
                                    paired_protocol, round_teaching, required, run_dir)
 from rsiforteaching.evaluation.v2 import behavior, expected_splits, origin as point_origin, reuse
 from rsiforteaching.data.dataset import export_sft_dataset
@@ -33,7 +33,10 @@ def initialize(root, config):
         raise ValueError("student.model_path must be an absolute HF directory")
     if config["rounds"] < 1:
         raise ValueError("rounds must be positive")
-    if is_v5(config) and config["method"] in ("ours", "static_teaching"):
+    if is_v6(config) and config["method"] in ("ours", "static_teaching"):
+        from rsiforteaching.teacher.v6 import publish
+        publish(root, 0, config["v6_inputs"]["documents"])
+    elif student_first(config) and config["method"] in ("ours", "static_teaching"):
         from rsiforteaching.teacher.v5 import publish
         publish(root, 0, config["v5_inputs"]["policy"])
     elif config["method"] in ("ours", "static_teaching"):
@@ -80,9 +83,9 @@ def open_run(config, resume):
     skip = config.get("evaluation", {}).get("skip_r0", False)
     if skip and (not is_v2(config) or config["method"] != "expert_sft" or config["evaluation"].get("shared_r0_run")):
         raise ValueError("--skip-r0 requires AppWorld v2 expert_sft without --shared-r0")
-    if is_v5(config) and config.get("reuse_v3"):
-        raise ValueError("WebShop V5 cannot reuse V3")
-    if not is_v5(config):
+    if student_first(config) and config.get("reuse_v3"):
+        raise ValueError("Student-first workflows cannot reuse V3")
+    if not student_first(config):
         bind_v2_inputs(config)
     if is_v2(config) and config["method"] != "base" and not skip:
         required(config["evaluation"], "shared_r0_run")
@@ -105,7 +108,7 @@ def open_run(config, resume):
             raise ValueError(f"Run already exists: {root}. Use --resume or choose another experiment name.")
         saved = workflow_config(root)
         resolve_sources(config, saved)
-        if is_v5(config):
+        if student_first(config):
             bind_v2_inputs(config)
         if scientific_config(saved) != scientific_config(config):
             raise ValueError("Resume with the saved experiment configuration")
@@ -114,7 +117,7 @@ def open_run(config, resume):
     else:
         check_ancestors(root, config["output_root"])
         resolve_sources(config)
-        if is_v5(config):
+        if student_first(config):
             bind_v2_inputs(config)
         initialize(root, config)
     return root
@@ -180,10 +183,10 @@ async def evaluate_student(root, config, split, n, checkpoint, service=None, *, 
         return result
     if path.exists() and paired_protocol(config):
         result = saved_score(path, label, n, checkpoint)
-        if is_v5(config):
-            expected = tasks if tasks is not None else config["v5_inputs"]["splits"][split]
+        if student_first(config):
+            expected = tasks if tasks is not None else config[paired_version(config) + "_inputs"]["splits"][split]
             if result["total"] != len(expected) or side and [r["task"] for r in result["tasks"]] != list(expected):
-                raise ValueError(f"Wrong V5 evaluation manifest at {path}")
+                raise ValueError(f"Wrong WebShop evaluation manifest at {path}")
         return result
     if path.exists():
         result = read_evaluation(path)
@@ -211,8 +214,8 @@ async def evaluate_student(root, config, split, n, checkpoint, service=None, *, 
         await service.activate(checkpoint)
     options = dict(checkpoint=checkpoint, tasks=tasks, eval_dir=directory) if paired_protocol(config) else {}
     reports = await run_job(root, config, split, n, **options)
-    if is_v5(config):
-        expected = tasks if tasks is not None else config["v5_inputs"]["splits"][split]
+    if student_first(config):
+        expected = tasks if tasks is not None else config[paired_version(config) + "_inputs"]["splits"][split]
         if [r["task"] for r in reports] != list(expected):
             raise ValueError("Incomplete or reordered WebShop evaluation")
     result = {**evaluation(reports, checkpoint, benchmark=config["benchmark"], split=split), "split": label, "round": n}
@@ -346,12 +349,12 @@ async def _run_stages(root, config, stop_after, resume_training, reporter, throu
                     publish_ready = True
             elif stage == "feedback" and frozen:
                 replay = False
-                if is_v5(config):
+                if student_first(config):
                     from rsiforteaching.workflows.improvement import event_path, learn
                     replay = event_path(root, n).exists()
                 else:
                     from rsiforteaching.workflows.appworld_v2 import learn
-                previous = 0 if is_v5(config) else state["previous_dev"]
+                previous = 0 if student_first(config) else state["previous_dev"]
                 pair = None
                 if paired and not replay:
                     from rsiforteaching.workflows.v4 import round_feedback

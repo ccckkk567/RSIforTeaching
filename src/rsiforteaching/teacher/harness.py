@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from rsiforteaching.config import is_v2, is_v5, round_teaching
+from rsiforteaching.config import is_v2, student_first, round_teaching
 from rsiforteaching.attempts import current_attempt, utc_now
 from rsiforteaching.data.records import Response
 from rsiforteaching.integrations.teacher_provider import generate
@@ -130,7 +130,7 @@ class Teacher:
                         reply.response = expert_response(reply.response)
                     validate_demonstration(reply.response, tools, self.runner)
                 except ValueError as error:
-                    if not is_v5(self.config):
+                    if not student_first(self.config):
                         reply.response = None
                     reply.issue, reply.issue_kind = str(error), "format"
             log.update(usage=dict(reply.usage), issue=reply.issue, issue_kind=reply.issue_kind)

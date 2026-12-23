@@ -69,21 +69,22 @@ class InvalidReply(ValueError):
     """Only model output errors are eligible for a format correction."""
 
 
-async def ask(teacher, purpose, messages, check, corrections, *, inspection=False, **options):
+async def ask(teacher, purpose, messages, check, corrections, *, inspection=False, formats=FORMATS, cache_cuts=None, **options):
     action = purpose in ("expert", "demonstration")
     name = "expert_action" if action else purpose
     retry = False
     while True:
         log = {}
         try:
-            reply = await teacher.call(purpose, list(messages), pending_log=log, cache_cuts=None,
-                                       text_format=FORMATS[name], **options)
+            reply = await teacher.call(purpose, list(messages), pending_log=log,
+                                       cache_cuts=None if retry else cache_cuts,
+                                       text_format=formats[name], **options)
             try:
                 if action:
                     if reply.issue or not reply.response:
                         raise ValueError(reply.issue or "Missing action")
                     return reply
-                value = check(decode(reply, name, FORMATS))
+                value = check(decode(reply, name, formats))
                 if purpose == "self_improvement":
                     return *value, reply.response.content
                 return value

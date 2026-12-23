@@ -2,7 +2,7 @@ import json
 import random
 from pathlib import Path
 
-from rsiforteaching.config import is_v2, is_v5, paired_protocol
+from rsiforteaching.config import is_v2, is_v5, is_v6, paired_version, paired_protocol
 from rsiforteaching.evaluation.metrics import appworld_tasks
 
 
@@ -44,6 +44,8 @@ def manifest_tasks(bench, phase):
 def fixed_prompts(config, version):
     common = Path(config["teacher"][version + "_root"]) / "prompts"
     prompts = {p.stem: p.read_text(encoding="utf8") for p in common.glob("*.md")}
+    if version == "v6":
+        return prompts
     prompts["action"] = (Path(config["assets"]) / f"teacher/{version}/action.md").read_text(encoding="utf8")
     return prompts
 
@@ -63,12 +65,17 @@ def bind_v2_inputs(config, *, expert=False):
             names.extend(config["evaluation"]["final_splits"])
         ids = {s: list(manifest_tasks(bench, "teaching" if s == "train" else s)) for s in names}
         assets = Path(config["assets"])
-        version = "v5" if is_v5(config) else "v4"
-        prompts = fixed_prompts(config, version)
+        version = paired_version(config)
+        interactive = config["method"] in ("ours", "static_teaching")
+        prompts = fixed_prompts(config, version) if interactive or not is_v6(config) else {}
         solver = [(assets / "student/prompts" / name).read_text(encoding="utf8")
                   for name in ("system.md", bench["prompt"])]
         bound = config[version + "_inputs"] = dict(splits=ids, prompts=prompts, solver=solver)
-        if is_v5(config) and config["method"] in ("static_teaching", "ours"):
+        if is_v6(config) and interactive:
+            from rsiforteaching.teacher.v6 import load_documents
+            seed = config["teacher"].get("seed_skills_dir") or Path(config["teacher"]["v6_root"]) / "skills"
+            bound["documents"] = load_documents(Path(seed), config["learning"]["document_limits"])
+        if is_v5(config) and interactive:
             from rsiforteaching.teacher.v5 import load_policy
             seed = config["teacher"].get("seed_skills_dir") or Path(config["teacher"]["v5_root"]) / "policy"
             bound["policy"] = load_policy(Path(seed), config["learning"]["policy_chars"])
@@ -105,7 +112,7 @@ def bind_v2_inputs(config, *, expert=False):
 def task_order(tasks, config, phase, n):
     if paired_protocol(config):
         split = "train" if phase == "teaching" else phase
-        order = config["v5_inputs" if is_v5(config) else "v4_inputs"]["splits"][split]
+        order = config[paired_version(config) + "_inputs"]["splits"][split]
         if config["benchmark"]["runner"] == "webshop" and split in ("train", "dev"):
             width, left = divmod(len(order), config["rounds"])
             if left or not 1 <= n <= config["rounds"]:

@@ -9,7 +9,7 @@ from uuid import uuid4
 import yaml
 
 from rsiforteaching.attempts import attempt
-from rsiforteaching.config import is_v2, is_v5, paired_protocol, comparable_config, check_ancestors, load_config, merge, run_dir
+from rsiforteaching.config import is_v2, is_v5, is_v6, student_first, paired_protocol, comparable_config, check_ancestors, load_config, merge, run_dir
 from rsiforteaching.data.expert import collect_expert, expert_root
 from rsiforteaching.evaluation.collect import collect, workflow_summary
 from rsiforteaching.evaluation.metrics import saved_score
@@ -150,10 +150,12 @@ async def dispatch(args):
             from rsiforteaching.data.manifests import bind_v2_inputs
             if args.split not in config["evaluation"]["final_splits"]:
                 raise ValueError("Paired protocol standalone evaluations are final splits only")
-            if is_v5(config) and "standalone" in config:
+            if student_first(config) and "standalone" in config:
                 meta = config["standalone"]
                 if (not meta.get("pilot_r3") and not meta.get("ablation_test")
                         and meta["source_round"] != (0 if meta["source_method"] == "base" else 9)):
+                    if is_v6(config):
+                        raise ValueError("V6 standalone test requires S0 or S9")
                     raise ValueError("V5 standalone test requires S0, S9, --ablation-test or --pilot-r3")
             else:
                 bind_v2_inputs(config)
@@ -181,8 +183,8 @@ async def dispatch(args):
     if args.command == "collect-expert":
         return await collect_expert(config, args.round, job_runner(config))
     if origin := getattr(args, "reuse_v3", None):
-        if is_v5(config):
-            raise ValueError("WebShop V5 cannot reuse V3")
+        if student_first(config):
+            raise ValueError("Student-first workflows cannot reuse V3")
         if args.expert_root:
             raise ValueError("Choose --reuse-v3 or --expert-root")
         config["reuse_v3"] = str(Path(origin).resolve())
@@ -230,7 +232,7 @@ async def dispatch(args):
     resume_training = args.resume_training
     if recover and state["stage"] == "train":
         directory = root / "checkpoints" / f"round_{state['round']:03}"
-        if config["training"].get("mode") == "b1":
+        if config["training"].get("mode") == "b1" and not is_v6(config):
             directory = root / "checkpoints/stream"
         # train_student checks the matching iteration and dataset cursor before launching Slime.
         resume_training = (directory / "megatron/latest_checkpointed_iteration.txt").is_file()
@@ -262,7 +264,7 @@ def main():
             sub.add_argument("--resume-dir", help="Continue an interrupted standalone AppWorld evaluation")
             sub.add_argument("--split", choices=("dev", "test", "official_dev", "test_normal", "test_challenge"), required=True)
         else:
-            sub.add_argument("--method", choices=("ours", "base", "expert_sft", "static_teaching"))
+            sub.add_argument("--method", choices=("ours", "base", "expert_sft", "static_teaching", "self_training"))
             sub.add_argument("--seed", type=int)
             sub.add_argument("--name")
             sub.add_argument("--condition")
