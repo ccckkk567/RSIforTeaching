@@ -259,6 +259,9 @@ def advance_round(root, config, n, **fields):
         update(root, stage="teaching", round=n + 1, **fields)
     else:
         update(root, stage="test" if config.get("evaluation", {}).get("run_test", True) else "done", **fields)
+    if is_v6(config) and n:
+        from rsiforteaching.integrations.b1 import retire_v6_state
+        retire_v6_state(root, n)
 
 
 @teacher_session()

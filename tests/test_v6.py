@@ -176,3 +176,17 @@ class WebShopV6(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("0.123", str(body))
         self.assertNotIn("reward", str(inspect("read_feedback_pair", round=2, ref="F001")))
         self.assertEqual(inspect("read_harness_version", version="v001")["documents"], cfg["v6_inputs"]["documents"])
+
+        hf = folder/"hf_0/model.safetensors"
+        update(root, student=training["inference_model_path"], stage="feedback")
+        header = json.dumps({"weight": {"data_offsets": [0, 1]}}).encode()
+        hf.write_bytes(len(header).to_bytes(8, "little") + header + b"x")
+        b1.retire_v6_state(root, 2)
+        self.assertTrue((folder/"megatron").exists())
+        hf.write_bytes(b"x")
+        experiment.advance_round(root, cfg, 2)
+        self.assertTrue((folder/"megatron").exists())
+        hf.write_bytes(len(header).to_bytes(8, "little") + header + b"x")
+        b1.retire_v6_state(root, 2)
+        self.assertFalse((folder/"megatron").exists())
+        self.assertTrue(all(p.exists() for p in (hf, ledger, folder/"exposure.json", folder/"checkpoint.json")))

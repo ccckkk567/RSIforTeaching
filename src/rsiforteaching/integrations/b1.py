@@ -106,6 +106,32 @@ def published(root, n):
     return root / f"checkpoints/round_{n:03}/checkpoint.json"
 
 
+def retire_v6_state(root, n):
+    """After round advancement, the published HF export is the only restart source."""
+    from rsiforteaching.workflows.sources import round_finished
+
+    path = published(root, n)
+    save = path.parent / "megatron"
+    if not save.is_dir():
+        return
+    try:
+        state = read(root / "state.json")
+        record = read(path)
+        hf = path.parent / f"hf_{record['iteration']}"
+        if (not round_finished(state, n) or record["round"] != n or not record["end"]
+                or record["iteration"] != record["end"] - 1
+                or record["training_checkpoint_path"] != str(save) or save.resolve() != save
+                or state["student"] != record["inference_model_path"] or state["student"] != str(hf)
+                or hf.resolve() != hf or not complete_shards(hf)):
+            print(f"V6 R{n}: keeping {save}, round or HF export not verified", flush=True)
+            return
+        verify_hf(hf)
+        shutil.rmtree(save)
+        print(f"V6 R{n}: retired {save}, retained {hf}", flush=True)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f"V6 R{n}: could not finish retiring {save}: {error}", flush=True)
+
+
 def retired(root, n, start, end, updates):
     if not updates or not 0 < start < end:
         return []
