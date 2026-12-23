@@ -299,7 +299,8 @@ async def segment(root, cfg, dataset, n, *, replay_source=None):
                   effective_epochs=stats["consumed_samples"]/dataset["samples"] if dataset["samples"] else None,
                   skip_reason=reason, cumulative=cumulative, seconds=sum(times) if None not in times else None, **stats)
     counts = exposure(dataset, plan, directory, detailed=paired_protocol(cfg))
-    eligible = {s["rollout"] for s in dataset["sources"]}
+    # Replay rows already populate exposure, including Expert targets from earlier collections.
+    eligible = set() if reset and replay_source else {s["rollout"] for s in dataset["sources"]}
     source = (replay_source or root) if not dataset.get("expert_root") else Path(dataset["expert_root"]) / f"round_{n:03}"
     for uid in eligible:
         task = read(source / "rollouts" / uid / "result.json")["task"]

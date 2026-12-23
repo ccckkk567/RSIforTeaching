@@ -165,10 +165,10 @@ def replay25_dataset(root, origin, cfg):
 
     history = [sample for n in (1, 2, 3) for sample in used(n)]
     output = used(4)
-    if len(output) != 464:
-        raise ValueError("Expected the original 29 R4 batches")
+    if not output:
+        raise ValueError("No updated R4 batches")
     rng = random.Random(cfg["seed"])
-    positions = rng.sample(range(len(output)), 116)
+    positions = rng.sample(range(len(output)), len(output) // 4)
     for i, sample in zip(positions, rng.sample(history, len(positions)), strict=True):
         output[i] = sample
 
@@ -190,7 +190,7 @@ def replay25_dataset(root, origin, cfg):
             stream.write(json.dumps(sample, ensure_ascii=False)+"\n")
     info.update(path=str(folder/"train.jsonl"), samples=len(output), sources=list(sources.values()),
                 samples_by_round=counts, supervised_target_tokens=sum(s["metadata"]["target_tokens"] for s in output))
-    write(folder/"selection.json", dict(round=4, start=0, end=29, used=list(range(len(output))), dropped=[]))
+    write(folder/"selection.json", dict(round=4, start=0, end=len(output) // 16, used=list(range(len(output))), dropped=[]))
     write(folder/"dataset.json", info)
     return info
 
@@ -214,10 +214,10 @@ async def run(args):
     n = args.round
     replay = is_v6(source)
     if replay:
-        if (args.method != "ours" or source["student"]["variant"] != "qwen3.5-0.8B"
+        if (source["student"]["variant"] != "qwen3.5-0.8B"
                 or n != 4 or args.lr != 5e-6 or not args.replay25):
-            raise ValueError("Expected V6 Ours 0.8B R4 --replay25 at 5e-6")
-    elif args.replay25 or n == 4 or not is_v5(source) or source["student"]["variant"] != "qwen3.5-4B":
+            raise ValueError("Expected V6 0.8B R4 --replay25 at 5e-6")
+    elif args.method == "expert_sft" or args.replay25 or n == 4 or not is_v5(source) or source["student"]["variant"] != "qwen3.5-4B":
         raise ValueError("Expected V5 4B source")
     if n == 1 and args.lr != 5e-6:
         raise ValueError("R1 uses the original learning rate")
@@ -267,7 +267,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser()
     for field in ("config", "local", "condition", "student"):
         p.add_argument("--"+field, required=True)
-    p.add_argument("--method", required=True, choices=("ours", "static_teaching"))
+    p.add_argument("--method", required=True, choices=("ours", "static_teaching", "expert_sft"))
     p.add_argument("--round", type=int, required=True, choices=(1, 2, 4))
     p.add_argument("--replay25", action="store_true")
     p.add_argument("--student-success", action="store_true")
