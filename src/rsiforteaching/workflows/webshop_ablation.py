@@ -1,14 +1,15 @@
-"""Offline WebShop 4B ablations. No interaction, teacher or evaluation calls."""
+"""Offline WebShop ablations. No interaction, teacher or evaluation calls."""
 import argparse
 import asyncio
 from copy import deepcopy
 import json
 import math
+import random
 import os
 from pathlib import Path
 
 from rsiforteaching.attempts import attempt
-from rsiforteaching.config import is_v5, load_config, run_dir
+from rsiforteaching.config import is_v5, is_v6, load_config, run_dir
 from rsiforteaching.data.dataset import examples
 from rsiforteaching.data.expert import ordered_tasks
 from rsiforteaching.integrations import b1
@@ -151,6 +152,49 @@ def dataset_for(root, origin, cfg, n, *, student_success=False, length=token_len
     return info
 
 
+def replay25_dataset(root, origin, cfg):
+    """Replace a quarter of R4 slots with previously updated targets, preserving other positions."""
+    def used(n):
+        data = origin/f"datasets/round_{n:03}"
+        checkpoint = read(b1.published(origin, n))
+        indices = read(data/"selection.json")["used"]
+        if checkpoint["skipped_updates"] or len(indices) != checkpoint["actual_updates"] * 16:
+            raise ValueError(f"Expected fully updated batches in R{n}")
+        samples = list(rows(data/"train.jsonl"))
+        return [samples[i] for i in indices]
+
+    history = [sample for n in (1, 2, 3) for sample in used(n)]
+    output = used(4)
+    if len(output) != 464:
+        raise ValueError("Expected the original 29 R4 batches")
+    rng = random.Random(cfg["seed"])
+    positions = rng.sample(range(len(output)), 116)
+    for i, sample in zip(positions, rng.sample(history, len(positions)), strict=True):
+        output[i] = sample
+
+    folder = root/"datasets/round_004"
+    folder.mkdir(parents=True, exist_ok=True)
+    info = read(origin/"datasets/round_004/dataset.json")
+    if info["student"] != cfg["student"]["model_path"]:
+        raise ValueError("R4 source must match R3 HF")
+    sources = {}
+    counts = {}
+    with (folder/"train.jsonl").open("x", encoding="utf8") as stream:
+        for sample in output:
+            meta = sample["metadata"]
+            uid, n = meta["rollout_id"], meta["source_round"]
+            counts[n] = counts.get(n, 0) + 1
+            source = sources.setdefault(uid, dict(rollout=uid, teacher_version=meta["teacher_version"],
+                                                  source_round=n, steps=[]))
+            source["steps"].append(meta["step_index"])
+            stream.write(json.dumps(sample, ensure_ascii=False)+"\n")
+    info.update(path=str(folder/"train.jsonl"), samples=len(output), sources=list(sources.values()),
+                samples_by_round=counts, supervised_target_tokens=sum(s["metadata"]["target_tokens"] for s in output))
+    write(folder/"selection.json", dict(round=4, start=0, end=29, used=list(range(len(output))), dropped=[]))
+    write(folder/"dataset.json", info)
+    return info
+
+
 def retry_dataset(root, cfg, n):
     state = read(root/"state.json")
     if state["stage"] != "train" or state["round"] != n or workflow_config(root) != cfg:
@@ -168,7 +212,12 @@ async def run(args):
     origin = run_dir(base)
     source = workflow_config(origin)
     n = args.round
-    if not is_v5(source) or source["student"]["variant"] != "qwen3.5-4B":
+    replay = is_v6(source)
+    if replay:
+        if (args.method != "ours" or source["student"]["variant"] != "qwen3.5-0.8B"
+                or n != 4 or args.lr != 5e-6 or not args.replay25):
+            raise ValueError("Expected V6 Ours 0.8B R4 --replay25 at 5e-6")
+    elif args.replay25 or n == 4 or not is_v5(source) or source["student"]["variant"] != "qwen3.5-4B":
         raise ValueError("Expected V5 4B source")
     if n == 1 and args.lr != 5e-6:
         raise ValueError("R1 uses the original learning rate")
@@ -185,6 +234,8 @@ async def run(args):
     cfg["training"].update(lr=args.lr, min_lr=args.lr)
     cfg["ablation"] = dict(source_run=str(origin), source_round=n-1, data_round=n,
                            full_trajectory=n == 1 and not args.student_success, reset_optimizer=True, **start)
+    if replay:
+        cfg["ablation"].update(full_trajectory=True, replay_fraction=0.25, history_rounds=[1, 2, 3])
     if args.student_success:
         cfg["ablation"]["student_success"] = True
     if args.resume:
@@ -193,15 +244,17 @@ async def run(args):
         initialize(root, cfg)
         update(root, stage="export", round=n)
     with attempt(root, cfg) as log:
-        if not args.resume:
+        if replay and not args.resume:
+            dataset = replay25_dataset(root, origin, cfg)
+        elif not args.resume:
             dataset = dataset_for(root, origin, cfg, n, student_success=args.student_success)
-        else:
+        elif not replay:
             # Without an endpoint the entire offline segment replays from update zero.
             stream = root/"checkpoints/stream"
             ledger = stream/"consumption.jsonl"
             if ledger.exists() and not (stream/"megatron/latest_checkpointed_iteration.txt").exists():
                 ledger.rename(log/"interrupted-consumption.jsonl")
-        print(f"Offline R{n}: {dataset['samples']} samples, {dataset['prefix_samples']} prefix, lr={args.lr}", flush=True)
+        print(f"Offline R{n}: {dataset['samples']} samples, lr={args.lr}", flush=True)
         update(root, stage="train")
         result = await b1.segment(root, cfg, dataset, n, replay_source=origin)
         if result["skipped_updates"] or not math.isclose(result["last_lr"], args.lr, rel_tol=1e-5):
@@ -215,7 +268,8 @@ if __name__ == "__main__":
     for field in ("config", "local", "condition", "student"):
         p.add_argument("--"+field, required=True)
     p.add_argument("--method", required=True, choices=("ours", "static_teaching"))
-    p.add_argument("--round", type=int, required=True, choices=(1, 2))
+    p.add_argument("--round", type=int, required=True, choices=(1, 2, 4))
+    p.add_argument("--replay25", action="store_true")
     p.add_argument("--student-success", action="store_true")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--lr", type=float, required=True, choices=(5e-6, 7.5e-6, 1e-5))
