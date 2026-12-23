@@ -10,7 +10,7 @@ from rsiforteaching.attempts import attempt
 from rsiforteaching.config import load_config, run_dir
 from rsiforteaching.data.dataset import export_sft_dataset
 from rsiforteaching.data.expert import collect_expert, expert_data, expert_root
-from rsiforteaching.data.manifests import bind_v2_inputs
+from rsiforteaching.data.manifests import bind_v2_inputs, task_order
 from rsiforteaching.data.records import Reply, Response
 from rsiforteaching.evaluation.collect import collect
 from rsiforteaching.evaluation.metrics import summarize
@@ -41,6 +41,17 @@ class WebShopV6(unittest.IsolatedAsyncioTestCase):
         experiment.initialize(root, cfg)
         self.enterContext(attempt(root, cfg))
         return root
+
+    def test_fixed_feedback(self):
+        cfg = self.cfg
+        bind_v2_inputs(cfg)
+        splits = cfg["v6_inputs"]["splits"]
+        self.assertEqual(task_order(None, cfg, "dev", 2), splits["dev"][100:200])
+        cfg["evaluation"]["fixed_feedback"] = True
+        for n in range(1, 10):
+            self.assertEqual(task_order(None, cfg, "dev", n), splits["dev"][:100])
+            self.assertEqual(task_order(None, cfg, "teaching", n), splits["train"][150*(n-1):150*n])
+            self.assertEqual(task_order(None, cfg, "test", n), splits["test"])
 
     async def test_episodes(self):
         cfg = self.cfg

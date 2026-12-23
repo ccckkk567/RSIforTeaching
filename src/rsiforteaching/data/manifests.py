@@ -117,6 +117,9 @@ def task_order(tasks, config, phase, n):
             width, left = divmod(len(order), config["rounds"])
             if left or not 1 <= n <= config["rounds"]:
                 raise ValueError(f"Invalid {split} round {n}")
+            if (split == "dev" and is_v6(config) and config["method"] == "ours"
+                    and config["evaluation"].get("fixed_feedback") is True):
+                return order[:width]
             return order[(n-1)*width:n*width]
         if split == "train":
             return config["v4_inputs"]["rounds"][n-1]
