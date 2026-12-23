@@ -38,7 +38,7 @@ for var in ${!APPTAINERENV_@} ${!SINGULARITYENV_@} APPTAINER_BIND APPTAINER_BIND
     unset "$var"
 done
 if [[ $1 == collect-expert && ${RSI_WEBSHOP_ARM:-} ]]; then
-    [[ ${@: -2:1} == --round && ${!#} =~ ^[123]$ ]]
+    [[ ${@: -2:1} == --round && ${!#} =~ ^[1-9]$ ]]
     expert=$(python -m rsiforteaching.cli expert-path "${@:2:$#-3}" --method expert_sft)
     printf -v collection '%s/round_%03d' "$expert" "${!#}"
     mkdir -p "$collection"
