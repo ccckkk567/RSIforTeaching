@@ -24,8 +24,8 @@ from rsiforteaching.workflows.sources import round_finished, student_at, workflo
 def evaluation_config(args):
     early = getattr(args, "ablation_test", False)
     pilot = getattr(args, "pilot_r3", False)
-    if early and (not args.source_run or args.source_round not in (1, 2, 3, 4) or args.split != "test"):
-        raise ValueError("--ablation-test requires a completed source Run R1 through R4 and the test split")
+    if early and (not args.source_run or args.source_round not in (1, 2, 3, 4, 5) or args.split != "test"):
+        raise ValueError("--ablation-test requires a completed source Run R1 through R5 and the test split")
     if pilot and (not args.source_run or args.source_round != 3 or args.split != "test"):
         raise ValueError("--pilot-r3 requires a completed source Run R3 and the test split")
     concurrency = getattr(args, "eval_concurrency", None)
@@ -50,7 +50,7 @@ def evaluation_config(args):
     )
     if pilot or early:
         v5 = is_v5(config) and (not early or n in (1, 2)) and supported_pilot and config["method"] in ("static_teaching", "ours", "expert_sft")
-        v6 = (is_v6(config) and early and n in (1, 2, 3, 4) and variant == "qwen3.5-0.8B"
+        v6 = (is_v6(config) and early and n in (1, 2, 3, 4, 5) and variant == "qwen3.5-0.8B"
               and config["method"] in ("static_teaching", "ours", "expert_sft", "self_training"))
         if early and is_v5(config) and n not in (1, 2):
             raise ValueError("V5 --ablation-test requires R1 or R2")
@@ -262,7 +262,7 @@ def main():
             sub.add_argument("--source-run")
             sub.add_argument("--source-round", type=int)
             sub.add_argument("--pilot-r3", action="store_true", help="Independent WebShop V5 R3 pilot Test")
-            sub.add_argument("--ablation-test", action="store_true", help="Independent WebShop V5 4B R1/R2 or V6 0.8B R1-R4 Test")
+            sub.add_argument("--ablation-test", action="store_true", help="Independent WebShop V5 4B R1/R2 or V6 0.8B R1-R5 Test")
             sub.add_argument("--eval-concurrency", type=int, help="Parallel tasks for a standalone source evaluation")
             sub.add_argument("--inference-seed", type=int, help="SGLang server seed for a standalone source evaluation")
             sub.add_argument("--resume-dir", help="Continue an interrupted standalone AppWorld evaluation")
