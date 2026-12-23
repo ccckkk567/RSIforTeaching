@@ -81,7 +81,15 @@ else
 fi
 [[ $RSI_GPU_COMPONENT =~ ^[0-9]+$ ]] || { echo 'Invalid GPU component ID' >&2; exit 1; }
 [[ -n $nodes && $nodes != *$'\n'* ]] || { echo 'Expected exactly one GPU node' >&2; exit 1; }
-export RSI_STUDENT_API_URL="http://$nodes:$(python -c 'import secrets; print(20000 + secrets.randbelow(30000))')/v1"
+if [[ ${RSI_WEBSHOP_ARM:-} ]]; then
+    student_port=$(python -c 'import socket
+with socket.socket() as sock:
+    sock.bind(("0.0.0.0", 0))
+    print(sock.getsockname()[1])')
+else
+    student_port=$(python -c 'import secrets; print(20000 + secrets.randbelow(30000))')
+fi
+export RSI_STUDENT_API_URL="http://$nodes:$student_port/v1"
 RSI_STUDENT_API_KEY=$(python -c 'import secrets; print(secrets.token_hex(32))')
 export RSI_STUDENT_API_KEY
 case $1 in
