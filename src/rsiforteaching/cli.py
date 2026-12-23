@@ -22,7 +22,10 @@ from rsiforteaching.workflows.sources import round_finished, student_at, workflo
 
 
 def evaluation_config(args):
+    early = getattr(args, "ablation_test", False)
     pilot = getattr(args, "pilot_r3", False)
+    if early and (not args.source_run or args.source_round not in (1, 2) or args.split != "test"):
+        raise ValueError("--ablation-test requires a completed source Run R1 or R2 and the test split")
     if pilot and (not args.source_run or args.source_round != 3 or args.split != "test"):
         raise ValueError("--pilot-r3 requires a completed source Run R3 and the test split")
     concurrency = getattr(args, "eval_concurrency", None)
@@ -41,10 +44,10 @@ def evaluation_config(args):
     config = workflow_config(origin)
     n = args.source_round
     state = read(origin / "state.json")
-    if pilot and not (is_v5(config) and config["student"]["variant"] == "qwen3.5-4B"
+    if (pilot or early) and not (is_v5(config) and config["student"]["variant"] == "qwen3.5-4B"
                       and config["method"] in ("static_teaching", "ours", "expert_sft")
                       and round_finished(state, n)):
-        raise ValueError("R3 pilot requires completed WebShop V5 4B training through R3")
+        raise ValueError(f"Pilot requires completed WebShop V5 4B training through R{n}")
     if n > state["round"]:
         raise ValueError(f"{origin} R{n}: future round")
     info = student_at(origin, config, n)
@@ -73,6 +76,8 @@ def evaluation_config(args):
                                 split=args.split, **info)
     if pilot:
         config["standalone"]["pilot_r3"] = True
+    if early:
+        config["standalone"]["ablation_test"] = True
     config["method"] = "base"
     config["student"]["model_path"] = info["checkpoint"]
     return config
@@ -143,8 +148,9 @@ async def dispatch(args):
                 raise ValueError("Paired protocol standalone evaluations are final splits only")
             if is_v5(config) and "standalone" in config:
                 meta = config["standalone"]
-                if not meta.get("pilot_r3") and meta["source_round"] != (0 if meta["source_method"] == "base" else 9):
-                    raise ValueError("V5 standalone test requires Base S0, trained S9 or explicit --pilot-r3")
+                if (not meta.get("pilot_r3") and not meta.get("ablation_test")
+                        and meta["source_round"] != (0 if meta["source_method"] == "base" else 9)):
+                    raise ValueError("V5 standalone test requires S0, S9, --ablation-test or --pilot-r3")
             else:
                 bind_v2_inputs(config)
         if not config["benchmark"]["splits"].get(args.split):
@@ -246,6 +252,7 @@ def main():
             sub.add_argument("--source-run")
             sub.add_argument("--source-round", type=int)
             sub.add_argument("--pilot-r3", action="store_true", help="Independent WebShop V5 4B R3 pilot Test")
+            sub.add_argument("--ablation-test", action="store_true", help="Independent WebShop V5 4B R1/R2 Test")
             sub.add_argument("--eval-concurrency", type=int, help="Parallel tasks for a standalone source evaluation")
             sub.add_argument("--inference-seed", type=int, help="SGLang server seed for a standalone source evaluation")
             sub.add_argument("--resume-dir", help="Continue an interrupted standalone AppWorld evaluation")

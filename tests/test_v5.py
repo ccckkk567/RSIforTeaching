@@ -265,6 +265,24 @@ class WebShopV5(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(Path(result["run"]).parent, self.root / "standalone/round_003/test")
         self.assertEqual(read(self.root / "state.json"), before)
 
+    async def test_early_test_is_opt_in(self):
+        from rsiforteaching import cli
+        self.start()
+        update(self.root, round=3, stage="teaching")
+        for n in (1, 2):
+            cp = self.root / f"checkpoints/round_{n:03}"
+            cp.mkdir(parents=True)
+            write(cp / "checkpoint.json", dict(round=n, inference_model_path=str(cp), iteration=n))
+            args = SimpleNamespace(command="evaluate", source_run=str(self.root), source_round=n, split="test",
+                                   config=None, checkpoint=None, student=None, local=None, ablation_test=False)
+            with self.assertRaisesRegex(ValueError, "ablation-test"):
+                await cli.dispatch(args)
+            args.ablation_test = True
+            self.assertEqual(cli.evaluation_config(args)["student"]["model_path"], str(cp))
+        args.source_round = 3
+        with self.assertRaisesRegex(ValueError, "ablation-test"):
+            cli.evaluation_config(args)
+
     async def test_accounting_and_final(self):
         cfg = self.cfg
         cfg["method"] = "base"
