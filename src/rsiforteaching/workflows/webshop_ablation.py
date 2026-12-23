@@ -152,8 +152,8 @@ def dataset_for(root, origin, cfg, n, *, student_success=False, length=token_len
     return info
 
 
-def replay25_dataset(root, origin, cfg):
-    """Replace a quarter of R4 slots with previously updated targets, preserving other positions."""
+def replay25_dataset(root, origin, cfg, *, history_samples=0):
+    """Use previously updated targets for replacement or fixed-count historical replay."""
     def used(n):
         data = origin/f"datasets/round_{n:03}"
         checkpoint = read(b1.published(origin, n))
@@ -168,9 +168,16 @@ def replay25_dataset(root, origin, cfg):
     if not output:
         raise ValueError("No updated R4 batches")
     rng = random.Random(cfg["seed"])
-    positions = rng.sample(range(len(output)), len(output) // 4)
-    for i, sample in zip(positions, rng.sample(history, len(positions)), strict=True):
-        output[i] = sample
+    if history_samples:
+        past = iter(rng.sample(history, history_samples))
+        current = iter(output)
+        size = len(output) + history_samples
+        history_positions = set(rng.sample(range(size), history_samples))
+        output = [next(past) if i in history_positions else next(current) for i in range(size)]
+    else:
+        positions = rng.sample(range(len(output)), len(output) // 4)
+        for i, sample in zip(positions, rng.sample(history, len(positions)), strict=True):
+            output[i] = sample
 
     folder = root/"datasets/round_004"
     folder.mkdir(parents=True, exist_ok=True)
@@ -215,9 +222,9 @@ async def run(args):
     replay = is_v6(source)
     if replay:
         if (source["student"]["variant"] != "qwen3.5-0.8B"
-                or n != 4 or args.lr != 5e-6 or not args.replay25):
-            raise ValueError("Expected V6 0.8B R4 --replay25 at 5e-6")
-    elif args.method == "expert_sft" or args.replay25 or n == 4 or not is_v5(source) or source["student"]["variant"] != "qwen3.5-4B":
+                or n != 4 or args.lr != 5e-6 or not (args.replay25 or args.replay_add128)):
+            raise ValueError("Expected V6 0.8B R4 replay at 5e-6")
+    elif args.method == "expert_sft" or args.replay25 or args.replay_add128 or n == 4 or not is_v5(source) or source["student"]["variant"] != "qwen3.5-4B":
         raise ValueError("Expected V5 4B source")
     if n == 1 and args.lr != 5e-6:
         raise ValueError("R1 uses the original learning rate")
@@ -235,7 +242,11 @@ async def run(args):
     cfg["ablation"] = dict(source_run=str(origin), source_round=n-1, data_round=n,
                            full_trajectory=n == 1 and not args.student_success, reset_optimizer=True, **start)
     if replay:
-        cfg["ablation"].update(full_trajectory=True, replay_fraction=0.25, history_rounds=[1, 2, 3])
+        cfg["ablation"].update(full_trajectory=True, history_rounds=[1, 2, 3])
+        if args.replay_add128:
+            cfg["ablation"]["added_history_samples"] = 128
+        else:
+            cfg["ablation"]["replay_fraction"] = 0.25
     if args.student_success:
         cfg["ablation"]["student_success"] = True
     if args.resume:
@@ -245,7 +256,7 @@ async def run(args):
         update(root, stage="export", round=n)
     with attempt(root, cfg) as log:
         if replay and not args.resume:
-            dataset = replay25_dataset(root, origin, cfg)
+            dataset = replay25_dataset(root, origin, cfg, history_samples=128 if args.replay_add128 else 0)
         elif not args.resume:
             dataset = dataset_for(root, origin, cfg, n, student_success=args.student_success)
         elif not replay:
@@ -269,7 +280,9 @@ if __name__ == "__main__":
         p.add_argument("--"+field, required=True)
     p.add_argument("--method", required=True, choices=("ours", "static_teaching", "expert_sft"))
     p.add_argument("--round", type=int, required=True, choices=(1, 2, 4))
-    p.add_argument("--replay25", action="store_true")
+    replay = p.add_mutually_exclusive_group()
+    replay.add_argument("--replay25", action="store_true")
+    replay.add_argument("--replay-add128", action="store_true")
     p.add_argument("--student-success", action="store_true")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--lr", type=float, required=True, choices=(5e-6, 7.5e-6, 1e-5))
