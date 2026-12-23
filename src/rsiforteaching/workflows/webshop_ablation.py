@@ -10,6 +10,7 @@ from pathlib import Path
 from rsiforteaching.attempts import attempt
 from rsiforteaching.config import is_v5, load_config, run_dir
 from rsiforteaching.data.dataset import examples
+from rsiforteaching.data.expert import ordered_tasks
 from rsiforteaching.integrations import b1
 from rsiforteaching.state import read, rows, update, write
 from rsiforteaching.student.harness import token_length
@@ -55,7 +56,34 @@ def prefix_examples(report, suffix, cfg, length=token_length):
         raise ValueError("Missing accepted prefix actions")
 
 
-def dataset_for(root, origin, cfg, n):
+def independent_examples(report, cfg, length):
+    folder = Path(report["directory"]) / "attempt"
+    agent = read(folder/"agent.json")
+    if (report["student_success"] is not True or report["task_success"] is not True
+            or report["demo_success"] is not None or report["start_step"] is not None
+            or not agent["success"] or not agent["completed"]):
+        raise ValueError("Expected an independent student success")
+    actions = [x for x in rows(folder/"trajectory.jsonl") if x["event"] == "observation"]
+    samples = list(examples(dict(report, directory=str(folder))))
+    if not samples or len(samples) != len(actions):
+        raise ValueError("Incomplete successful attempt")
+    for i, (row, event) in enumerate(zip(samples, actions)):
+        meta, messages = row["metadata"], row["messages"]
+        if (meta["response_source"] != "student" or meta["step_index"] != i or event["step_index"] != i
+                or event["result"]["completed"] != (i == len(samples)-1)):
+            raise ValueError("Unexpected student action sequence")
+        model = report["student"]
+        total = length(messages, row["tools"], model, False, True)
+        prompt = length(messages[:-1], row["tools"], model, True, True)
+        if not prompt < total <= cfg["training"]["sequence_length"]:
+            raise ValueError("Invalid student target length")
+        meta.update(task_id=report["task"], source_round=1, target_tokens=total-prompt)
+    return samples
+
+
+def dataset_for(root, origin, cfg, n, *, student_success=False, length=token_length):
+    if student_success and n != 1:
+        raise ValueError("Student success ablation is R1 only")
     source = origin / "datasets" / f"round_{n:03}"
     dest = root / "datasets" / source.name
     dest.mkdir(parents=True, exist_ok=True)
@@ -80,18 +108,40 @@ def dataset_for(root, origin, cfg, n):
                 or report["round"] != n or Path(report["directory"]) != origin/"rollouts"/uid):
             raise ValueError("Source rollout mismatch")
         suffix = by_id.pop(uid)
-        if n == 1:
+        if n == 1 and not student_success:
             output.extend(prefix_examples(report, suffix, cfg))
             item["steps"] = list(range(report["start_step"])) + item["steps"]
         output.extend(suffix)
     if by_id or not output:
         raise ValueError("Unexpected trajectory set")
+    prefix_samples = len(output)-len(original)
+    if student_success:
+        if output != original:
+            raise ValueError("Changed teacher suffix data")
+        tasks = ordered_tasks(cfg, 1)
+        for i, task in enumerate(tasks, 1):
+            uid = f"r001t{i:03}"
+            directory = origin/"rollouts"/uid
+            report = read(directory/"result.json")
+            if (report["task"] != task or report["id"] != uid or report["student"] != model
+                    or report["phase"] != "teaching" or report["round"] != 1
+                    or Path(report["directory"]) != directory):
+                raise ValueError("Wrong R1 student attempt")
+            if report["student_success"] is not True:
+                continue
+            samples = independent_examples(report, cfg, length)
+            output.extend(samples)
+            info["sources"].append(dict(rollout=uid, teacher_version=None, steps=list(range(len(samples))),
+                                        source="student"))
+        info["independent_samples"] = len(output)-len(original)
+        if not info["independent_samples"]:
+            raise ValueError("No independent successes found")
     order = b1.select_rows([s["metadata"] for s in output], n, 0)
     if n == 2:
         prior = read(source/"selection.json")
         if output != original or any(order[k] != prior[k] for k in ("used", "dropped")):
             raise ValueError("Changed R2 samples or order")
-    info.update(path=str(dest/"train.jsonl"), samples=len(output), prefix_samples=len(output)-len(original),
+    info.update(path=str(dest/"train.jsonl"), samples=len(output), prefix_samples=prefix_samples,
                 supervised_target_tokens=sum(x["metadata"]["target_tokens"] for x in output))
     with (dest/"train.jsonl").open("x", encoding="utf8") as stream:
         for sample in output:
@@ -109,7 +159,9 @@ async def run(args):
     if not is_v5(source) or source["student"]["variant"] != "qwen3.5-4B":
         raise ValueError("Expected V5 4B source")
     if n == 1 and args.lr != 5e-6:
-        raise ValueError("R1 changes prefix supervision only")
+        raise ValueError("R1 uses the original learning rate")
+    if args.student_success and n != 1:
+        raise ValueError("Student success ablation is R1 only")
     cfg = deepcopy(source)
     cfg["condition"] = args.condition
     root = run_dir(cfg)
@@ -120,11 +172,13 @@ async def run(args):
     cfg["student"]["model_path"] = start["checkpoint"]
     cfg["training"].update(lr=args.lr, min_lr=args.lr)
     cfg["ablation"] = dict(source_run=str(origin), source_round=n-1, data_round=n,
-                           full_trajectory=n == 1, reset_optimizer=True, **start)
+                           full_trajectory=n == 1 and not args.student_success, reset_optimizer=True, **start)
+    if args.student_success:
+        cfg["ablation"]["student_success"] = True
     initialize(root, cfg)
     update(root, stage="export", round=n)
     with attempt(root, cfg):
-        dataset = dataset_for(root, origin, cfg, n)
+        dataset = dataset_for(root, origin, cfg, n, student_success=args.student_success)
         print(f"Offline R{n}: {dataset['samples']} samples, {dataset['prefix_samples']} prefix, lr={args.lr}", flush=True)
         update(root, stage="train")
         result = await b1.segment(root, cfg, dataset, n, replay_source=origin)
@@ -140,5 +194,6 @@ if __name__ == "__main__":
         p.add_argument("--"+field, required=True)
     p.add_argument("--method", required=True, choices=("ours", "static_teaching"))
     p.add_argument("--round", type=int, required=True, choices=(1, 2))
+    p.add_argument("--student-success", action="store_true")
     p.add_argument("--lr", type=float, required=True, choices=(5e-6, 7.5e-6, 1e-5))
     asyncio.run(run(p.parse_args()))

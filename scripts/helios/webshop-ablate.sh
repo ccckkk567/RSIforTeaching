@@ -4,7 +4,7 @@ set -eo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 mode=${1:---preview}
-[[ $# -le 1 && ( $mode == --preview || $mode == --submit ) ]] || exit 2
+[[ $# -le 2 && ( $mode == --preview || $mode == --submit ) && ( $# -lt 2 || $2 == --student-success ) ]] || exit 2
 source configs/local/runtime.sh
 source configs/local/webshop-runtime.sh
 export TIKTOKEN_CACHE_DIR="$WORK/data/tiktoken"
@@ -43,6 +43,7 @@ active() {
 }
 point() {
     local method=$1 label=$2 n=$3 condition=$4 lr=$5 wall=$6
+    shift 6
     local dep='' fields root existing job
     local -a spec=("${args[@]}" --method "$method")
     if [[ $condition ]]; then spec+=(--condition "$condition"); fi
@@ -63,7 +64,7 @@ point() {
 if json.load(open(sys.argv[1]))["stage"] != "done": raise SystemExit("Inspect interrupted run: "+sys.argv[1])' "$root/state.json"
         else
             [[ ! -e $root ]] || { echo "Inspect $root" >&2; exit 1; }
-            dep=$(submit "${label}r$n" "$wall" '' ablate "${spec[@]}" --round "$n" --lr "$lr")
+            dep=$(submit "${label}r$n" "$wall" '' ablate "${spec[@]}" --round "$n" --lr "$lr" "$@")
             dep=${dep%%;*}
         fi
     else
@@ -72,6 +73,12 @@ if json.load(open(sys.argv[1]))["stage"] != "done": raise SystemExit("Inspect in
     job=$(submit "${label}t$n" 00:19:00 "$dep" "${evaluation[@]}")
     echo "$method R$n ${condition:-original} lr=${lr:-original} train=${dep:-saved} test=$job"
 }
+if [[ ${2:-} == --student-success ]]; then
+    for pair in ours:o static_teaching:s; do
+        point "${pair%:*}" "rsi-w${pair#*:}4u" 1 student-success 5e-6 00:29:00 --student-success
+    done
+    exit 0
+fi
 for pair in ours:o static_teaching:s expert_sft:e; do
     for n in 1 2; do point "${pair%:*}" "rsi-w${pair#*:}4" "$n" '' '' ''; done
 done

@@ -128,6 +128,17 @@ class WebShopV5(unittest.IsolatedAsyncioTestCase):
             list(prefix_examples(dict(demo, demo_success=False), [x, y], cfg, length=LENGTH))
         training = await b1.segment(root, cfg, data, 1)
         self.assertEqual(training["actual_updates"], 0)
+        from rsiforteaching.workflows.webshop_ablation import dataset_for
+        extra = dataset_for(self.tmp/"student-success", root, cfg, 1, student_success=True, length=LENGTH)
+        self.assertEqual((extra["independent_samples"], extra["prefix_samples"]), (1, 0))
+        first, second, own = rows(extra["path"])
+        self.assertEqual((first, second), (x, y))
+        self.assertEqual(own["metadata"]["response_source"], "student")
+        self.assertEqual(own["metadata"]["rollout_id"], ok["id"])
+        self.assertEqual(own["messages"][-1]["step_loss_mask"], 1)
+        self.assertEqual(list(rows(data["path"])), [x, y])
+        with self.assertRaises(ValueError):
+            dataset_for(self.tmp/"bad", root, cfg, 2, student_success=True)
         ev = AsyncMock()
         self.assertIsNone(await round_feedback(root, cfg, 1, training, 0, ev, None))
         ev.assert_not_called()
