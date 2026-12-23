@@ -21,6 +21,8 @@ def fork(cfg):
     for side in ("before", "after"):
         paths.append(Path(f"evaluations/dev_{side}/dev_{side}-round-001"))
     for n in (1, 2):
+        # Reflection joins exposure steps to their student/teacher targets.
+        paths.append(Path(f"datasets/round_{n:03}/train.jsonl"))
         paths.extend(Path(f"rollouts/r{n:03}t{i:03}") for i in range(1, 151))
         paths.extend(Path(f"checkpoints/round_{n:03}/{file}") for file in ("checkpoint.json", "exposure.json"))
     for path in paths:
