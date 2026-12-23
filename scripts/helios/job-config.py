@@ -23,7 +23,7 @@ def main():
         args, _ = parser.parse_known_args(arguments)
         root = args.run_dir.resolve(strict=True)
         config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
-    elif stage in ("run", "teach", "evaluate", "evaluate-round", "check"):
+    elif stage in ("run", "teach", "evaluate", "evaluate-round", "check", "ablate"):
         parser.add_argument("--config", required=True)
         parser.add_argument("--local", required=True)
         parser.add_argument("--method", required=stage == "evaluate-round")

@@ -21,13 +21,13 @@ def select_rows(metadata, n, start):
     return dict(round=n, start=start, end=start+batches, used=order[:16*batches], dropped=order[16*batches:])
 
 
-def prepare(root, dataset, n, model):
+def prepare(root, dataset, n, model, *, first_round=1):
     target = root / "datasets/stream/train.jsonl"
     target.parent.mkdir(exist_ok=True)
     start = 0
     with NamedTemporaryFile("wb", dir=target.parent, delete=False) as f:
         temp = Path(f.name)
-        for k in range(1, n+1):
+        for k in range(first_round, n+1):
             directory = root / f"datasets/round_{k:03}"
             path = directory / "selection.json"
             source = directory / "train.jsonl"
@@ -213,7 +213,7 @@ def empty_exposure(eligible, detailed=False):
                 steps_in_updated_batches=0, carried_over_steps=0)
 
 
-async def segment(root, cfg, dataset, n):
+async def segment(root, cfg, dataset, n, *, replay_source=None):
     path = published(root, n)
     if path.exists():
         result = read(path)
@@ -222,9 +222,10 @@ async def segment(root, cfg, dataset, n):
         if result["end"]:
             verify_hf(Path(result["inference_model_path"]))
         return result
-    plan, stream = prepare(root, dataset, n, cfg["student"]["model_path"])
+    plan, stream = prepare(root, dataset, n, cfg["student"]["model_path"],
+                           first_round=n if replay_source else 1)
     start, end = plan["start"], plan["end"]
-    if n > 1 and read(published(root, n-1))["end"] != start:
+    if not replay_source and n > 1 and read(published(root, n-1))["end"] != start:
         raise ValueError(f"{root} R{n}: unpublished previous boundary {start}")
     directory = root / "checkpoints/stream"
     directory.mkdir(parents=True, exist_ok=True)
@@ -268,7 +269,7 @@ async def segment(root, cfg, dataset, n):
                   skip_reason=reason, cumulative=cumulative, seconds=sum(times) if None not in times else None, **stats)
     counts = exposure(dataset, plan, directory, detailed=paired_protocol(cfg))
     eligible = {s["rollout"] for s in dataset["sources"]}
-    source = root if not dataset.get("expert_root") else Path(dataset["expert_root"]) / f"round_{n:03}"
+    source = (replay_source or root) if not dataset.get("expert_root") else Path(dataset["expert_root"]) / f"round_{n:03}"
     for uid in eligible:
         task = read(source / "rollouts" / uid / "result.json")["task"]
         counts.setdefault(task, empty_exposure(True, paired_protocol(cfg)))
@@ -276,5 +277,6 @@ async def segment(root, cfg, dataset, n):
         counts.setdefault(task, empty_exposure(is_v4(cfg) and cfg["method"] != "expert_sft", paired_protocol(cfg)))
     write(path.with_name("exposure.json"), counts)
     write(path, result)
-    prune(root, n, result, retain_source=paired_protocol(cfg))
+    if not replay_source:
+        prune(root, n, result, retain_source=paired_protocol(cfg))
     return result

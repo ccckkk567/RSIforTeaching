@@ -71,7 +71,7 @@ if [[ $1 == evaluate-round ]]; then
     unset RSI_PREDECESSOR
 fi
 if [[ ${RSI_WEBSHOP_ARM:-} ]]; then
-    [[ $RSI_RUNNER == webshop && ( $1 == run || $1 == evaluate ) ]]
+    [[ $RSI_RUNNER == webshop && ( $1 == run || $1 == evaluate || $1 == ablate ) ]]
     export RSI_GPU_COMPONENT=$SLURM_JOB_ID
     nodes=127.0.0.1
     if [[ $1 == run && -f $RSI_RUN_ROOT/state.json ]]; then set -- "$@" --resume-if-exists; fi
@@ -140,7 +140,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
-if [[ $RSI_RUNNER == webshop && $1 != train && $1 != export-sft ]]; then
+if [[ $RSI_RUNNER == webshop && $1 != train && $1 != export-sft && $1 != ablate ]]; then
     upstream="$WEBSHOP_ROOT/upstream"
     local_shop=$(mktemp -d "/tmp/rsi-ws-$SLURM_JOB_ID.XXXXXXXX")
     mkdir "$local_shop/search_engine"
@@ -149,7 +149,10 @@ if [[ $RSI_RUNNER == webshop && $1 != train && $1 != export-sft ]]; then
     cp -r "$upstream/search_engine/indexes" "$local_shop/search_engine/"
     export PYTHONPATH="$local_shop:$PYTHONPATH"
 fi
-if [[ $1 == check ]]; then
+if [[ $1 == ablate ]]; then
+    shift
+    python -u -m rsiforteaching.workflows.webshop_ablation "$@"
+elif [[ $1 == check ]]; then
     while [[ $1 != -- ]]; do shift; done
     shift
     "$@"

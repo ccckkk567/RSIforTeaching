@@ -117,6 +117,15 @@ class WebShopV5(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(y["messages"][-1]["reasoning_content"], "visible")
         for forbidden in ("future", "private", "student note", "search[retry]"):
             self.assertNotIn(forbidden, str([x, y]))
+        from rsiforteaching.workflows.webshop_ablation import prefix_examples
+        prefix, = prefix_examples(demo, [x, y], cfg, length=LENGTH)
+        self.assertEqual(prefix["metadata"]["step_index"], 0)
+        self.assertEqual(prefix["metadata"]["response_source"], "student")
+        self.assertEqual(prefix["messages"][-1]["step_loss_mask"], 1)
+        self.assertEqual(prefix["messages"][-1]["content"], "search[wrong]")
+        self.assertNotIn("future", str(prefix))
+        with self.assertRaises(ValueError):
+            list(prefix_examples(dict(demo, demo_success=False), [x, y], cfg, length=LENGTH))
         training = await b1.segment(root, cfg, data, 1)
         self.assertEqual(training["actual_updates"], 0)
         ev = AsyncMock()
@@ -264,6 +273,18 @@ class WebShopV5(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["source_method"], "ours")
         self.assertEqual(Path(result["run"]).parent, self.root / "standalone/round_003/test")
         self.assertEqual(read(self.root / "state.json"), before)
+
+    def test_reset_r2_stream(self):
+        root = self.tmp / "replay"
+        directory = root / "datasets/round_002"
+        directory.mkdir(parents=True)
+        meta = [{"task_id": str(i), "step_index": i} for i in range(35)]
+        for m in meta:
+            append(directory/"train.jsonl", {"metadata": m})
+        plan, stream = b1.prepare(root, {"samples": len(meta)}, 2, "hf_r1", first_round=2)
+        self.assertEqual((plan["start"], plan["end"], stream["student"]), (0, 2, "hf_r1"))
+        self.assertEqual(plan["used"], b1.select_rows(meta, 2, 22)["used"])
+        self.assertEqual([x["metadata"] for x in rows(stream["path"])], [meta[i] for i in plan["used"]])
 
     async def test_early_test_is_opt_in(self):
         from rsiforteaching import cli
