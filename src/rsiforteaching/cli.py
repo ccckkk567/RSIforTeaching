@@ -44,10 +44,14 @@ def evaluation_config(args):
     config = workflow_config(origin)
     n = args.source_round
     state = read(origin / "state.json")
-    if (pilot or early) and not (is_v5(config) and config["student"]["variant"] == "qwen3.5-4B"
+    variant = config["student"]["variant"]
+    supported_pilot = variant == "qwen3.5-4B" or (
+        pilot and not early and variant == "qwen3.5-0.8B" and config["method"] == "expert_sft"
+    )
+    if (pilot or early) and not (is_v5(config) and supported_pilot
                       and config["method"] in ("static_teaching", "ours", "expert_sft")
                       and round_finished(state, n)):
-        raise ValueError(f"Pilot requires completed WebShop V5 4B training through R{n}")
+        raise ValueError(f"Pilot requires a supported WebShop V5 run completed through R{n}")
     if n > state["round"]:
         raise ValueError(f"{origin} R{n}: future round")
     info = student_at(origin, config, n)
@@ -251,7 +255,7 @@ def main():
             sub.add_argument("--checkpoint")
             sub.add_argument("--source-run")
             sub.add_argument("--source-round", type=int)
-            sub.add_argument("--pilot-r3", action="store_true", help="Independent WebShop V5 4B R3 pilot Test")
+            sub.add_argument("--pilot-r3", action="store_true", help="Independent WebShop V5 R3 pilot Test")
             sub.add_argument("--ablation-test", action="store_true", help="Independent WebShop V5 4B R1/R2 Test")
             sub.add_argument("--eval-concurrency", type=int, help="Parallel tasks for a standalone source evaluation")
             sub.add_argument("--inference-seed", type=int, help="SGLang server seed for a standalone source evaluation")
