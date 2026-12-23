@@ -151,6 +151,18 @@ def dataset_for(root, origin, cfg, n, *, student_success=False, length=token_len
     return info
 
 
+def retry_dataset(root, cfg, n):
+    state = read(root/"state.json")
+    if state["stage"] != "train" or state["round"] != n or workflow_config(root) != cfg:
+        raise ValueError("Expected the same interrupted ablation and round")
+    folder = root/f"datasets/round_{n:03}"
+    dataset = read(folder/"dataset.json")
+    if (dataset["student"] != cfg["student"]["model_path"] or dataset["round"] != n
+            or Path(dataset["path"]) != folder/"train.jsonl"):
+        raise ValueError("Changed ablation dataset provenance")
+    return dataset
+
+
 async def run(args):
     base = load_config(args.config, args.method, args.local, student=args.student)
     origin = run_dir(base)
@@ -166,8 +178,8 @@ async def run(args):
     cfg["condition"] = args.condition
     root = run_dir(cfg)
     if (not args.condition or root.resolve() == origin or root != Path(os.environ["RSI_RUN_ROOT"])
-            or (root/"state.json").exists() or (root/"config.yaml").exists()):
-        raise ValueError("Expected a fresh separate condition")
+            or (not args.resume and ((root/"state.json").exists() or (root/"config.yaml").exists()))):
+        raise ValueError("Expected a separate condition, use --resume for interrupted training")
     start = student_at(origin, source, n-1)
     cfg["student"]["model_path"] = start["checkpoint"]
     cfg["training"].update(lr=args.lr, min_lr=args.lr)
@@ -175,10 +187,20 @@ async def run(args):
                            full_trajectory=n == 1 and not args.student_success, reset_optimizer=True, **start)
     if args.student_success:
         cfg["ablation"]["student_success"] = True
-    initialize(root, cfg)
-    update(root, stage="export", round=n)
-    with attempt(root, cfg):
-        dataset = dataset_for(root, origin, cfg, n, student_success=args.student_success)
+    if args.resume:
+        dataset = retry_dataset(root, cfg, n)
+    else:
+        initialize(root, cfg)
+        update(root, stage="export", round=n)
+    with attempt(root, cfg) as log:
+        if not args.resume:
+            dataset = dataset_for(root, origin, cfg, n, student_success=args.student_success)
+        else:
+            # Without an endpoint the entire offline segment replays from update zero.
+            stream = root/"checkpoints/stream"
+            ledger = stream/"consumption.jsonl"
+            if ledger.exists() and not (stream/"megatron/latest_checkpointed_iteration.txt").exists():
+                ledger.rename(log/"interrupted-consumption.jsonl")
         print(f"Offline R{n}: {dataset['samples']} samples, {dataset['prefix_samples']} prefix, lr={args.lr}", flush=True)
         update(root, stage="train")
         result = await b1.segment(root, cfg, dataset, n, replay_source=origin)
@@ -195,5 +217,6 @@ if __name__ == "__main__":
     p.add_argument("--method", required=True, choices=("ours", "static_teaching"))
     p.add_argument("--round", type=int, required=True, choices=(1, 2))
     p.add_argument("--student-success", action="store_true")
+    p.add_argument("--resume", action="store_true")
     p.add_argument("--lr", type=float, required=True, choices=(5e-6, 7.5e-6, 1e-5))
     asyncio.run(run(p.parse_args()))

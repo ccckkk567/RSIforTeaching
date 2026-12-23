@@ -4,7 +4,9 @@ set -eo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 mode=${1:---preview}
-[[ $# -le 2 && ( $mode == --preview || $mode == --submit ) && ( $# -lt 2 || $2 == --student-success ) ]] || exit 2
+[[ $# -le 2 && ( $mode == --preview || $mode == --submit ) && ( $# -lt 2 || $2 == --student-success || $2 == --retry-failed ) ]] || exit 2
+retry=0
+if [[ ${2:-} == --retry-failed ]]; then retry=1; fi
 source configs/local/runtime.sh
 source configs/local/webshop-runtime.sh
 export TIKTOKEN_CACHE_DIR="$WORK/data/tiktoken"
@@ -50,6 +52,10 @@ point() {
     local -a evaluation=(evaluate-round "${spec[@]}" -- --source-round "$n" --split test --ablation-test)
     fields=$("$py" scripts/helios/job-config.py "${evaluation[@]}")
     root=${fields%%$'\n'*}
+    if (( retry )); then
+        [[ -f $root/state.json && -n $condition ]] || return 0
+        [[ $("$py" -c 'import json,sys; print(json.load(open(sys.argv[1]))["stage"])' "$root/state.json") == train ]] || return 0
+    fi
     existing=$(active "${label}t$n")
     if [[ $existing || -d $root/standalone/round_00$n/test ]]; then
         echo "Existing Test ${label}t$n $existing"
@@ -59,6 +65,9 @@ point() {
         dep=$(active "${label}r$n")
         if [[ $dep ]]; then
             [[ $dep =~ ^[0-9]+$ ]] || exit 1
+        elif (( retry )); then
+            dep=$(submit "${label}r$n" "$wall" '' ablate "${spec[@]}" --round "$n" --lr "$lr" "$@" --resume)
+            dep=${dep%%;*}
         elif [[ -f $root/state.json ]]; then
             "$py" -c 'import json,sys
 if json.load(open(sys.argv[1]))["stage"] != "done": raise SystemExit("Inspect interrupted run: "+sys.argv[1])' "$root/state.json"
@@ -73,11 +82,11 @@ if json.load(open(sys.argv[1]))["stage"] != "done": raise SystemExit("Inspect in
     job=$(submit "${label}t$n" 00:19:00 "$dep" "${evaluation[@]}")
     echo "$method R$n ${condition:-original} lr=${lr:-original} train=${dep:-saved} test=$job"
 }
-if [[ ${2:-} == --student-success ]]; then
+if [[ ${2:-} == --student-success || $retry == 1 ]]; then
     for pair in ours:o static_teaching:s; do
         point "${pair%:*}" "rsi-w${pair#*:}4u" 1 student-success 5e-6 00:29:00 --student-success
     done
-    exit 0
+    if (( ! retry )); then exit 0; fi
 fi
 for pair in ours:o static_teaching:s expert_sft:e; do
     for n in 1 2; do point "${pair%:*}" "rsi-w${pair#*:}4" "$n" '' '' ''; done
