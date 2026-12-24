@@ -3,25 +3,30 @@ set -euo pipefail
 set +x
 export PYTHONPATH="$RSI_REPO/src${PYTHONPATH:+:$PYTHONPATH}"
 umask 077
-if [[ ${RSI_WEBSHOP_ARM:-} ]]; then
+arm_control=${RSI_ARM_CONTROL:-${RSI_WEBSHOP_ARM:+$RSI_WEBSHOP_ARM/control}}
+if [[ $arm_control ]]; then
     [[ $(uname -m) == aarch64 && -z ${SLURM_JOB_ID_HET_GROUP_1:-} && $SLURM_JOB_NUM_NODES == 1 ]]
-    export PATH="$RSI_WEBSHOP_ARM/control/bin:/net/slurm/releases/production.el9.aarch64/bin:/usr/local/bin:/usr/bin:/bin"
+    export PATH="$arm_control/bin:/net/slurm/releases/production.el9.aarch64/bin:/usr/local/bin:/usr/bin:/bin"
     export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
-    export JAVA_HOME=/net/software/aarch64/el9/Java/11.0.20
-    export LD_LIBRARY_PATH="$JAVA_HOME/lib/server"
-    [[ -x $RSI_WEBSHOP_ARM/control/bin/python && -x $RSI_WEBSHOP_ARM/3.10/bin/python ]]
-    # The native worker receives a restricted environment. Preserve only its runtime paths.
-    arm_tmp=$(mktemp -d "/tmp/rsi-webshop-$SLURM_JOB_ID.XXXXXXXX")
+    arm_tmp=$(mktemp -d "/tmp/rsi-arm-$SLURM_JOB_ID.XXXXXXXX")
     trap 'rm -rf -- "$arm_tmp"' EXIT
-    export WEBSHOP_PYTHON="$arm_tmp/python"
-    {
-        echo '#!/bin/bash'
-        printf 'export PATH=%q NLTK_DATA=%q JAVA_TOOL_OPTIONS=-Xmx4g\n' \
-            "$JAVA_HOME/bin:$RSI_WEBSHOP_ARM/3.10/bin:/usr/bin:/bin" "$WEBSHOP_ROOT/nltk_data"
-        echo 'export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1'
-        printf 'exec %q "$@"\n' "$RSI_WEBSHOP_ARM/3.10/bin/python"
-    } > "$WEBSHOP_PYTHON"
-    chmod 700 "$WEBSHOP_PYTHON"
+    if [[ ${RSI_APPWORLD_ARM:-} ]]; then
+        tar -xzf "$RSI_APPWORLD_ARM" -C "$arm_tmp"
+        export WORK="$arm_tmp" IMAGE="$RSI_ARM_SIF"
+    else
+        export JAVA_HOME=/net/software/aarch64/el9/Java/11.0.20
+        export LD_LIBRARY_PATH="$JAVA_HOME/lib/server"
+        [[ -x $RSI_WEBSHOP_ARM/control/bin/python && -x $RSI_WEBSHOP_ARM/3.10/bin/python ]]
+        export WEBSHOP_PYTHON="$arm_tmp/python"
+        {
+            echo '#!/bin/bash'
+            printf 'export PATH=%q NLTK_DATA=%q JAVA_TOOL_OPTIONS=-Xmx4g\n' \
+                "$JAVA_HOME/bin:$RSI_WEBSHOP_ARM/3.10/bin:/usr/bin:/bin" "$WEBSHOP_ROOT/nltk_data"
+            echo 'export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1'
+            printf 'exec %q "$@"\n' "$RSI_WEBSHOP_ARM/3.10/bin/python"
+        } > "$WEBSHOP_PYTHON"
+        chmod 700 "$WEBSHOP_PYTHON"
+    fi
 else
     [[ $(uname -m) == x86_64 ]] || { echo 'Expected x86_64 CPU component' >&2; exit 1; }
     source "$RSI_REPO/scripts/helios/cpu-modules.sh"
@@ -70,8 +75,12 @@ if [[ $1 == evaluate-round ]]; then
     set -- evaluate --source-run "$RSI_RUN_ROOT" "$@"
     unset RSI_PREDECESSOR
 fi
-if [[ ${RSI_WEBSHOP_ARM:-} ]]; then
-    [[ $RSI_RUNNER == webshop && ( $1 == run || $1 == evaluate || $1 == ablate ) ]]
+if [[ $arm_control ]]; then
+    if [[ ${RSI_APPWORLD_ARM:-} ]]; then
+        [[ $RSI_RUNNER == appworld ]]
+    else
+        [[ $RSI_RUNNER == webshop && ( $1 == run || $1 == evaluate || $1 == ablate ) ]]
+    fi
     export RSI_GPU_COMPONENT=$SLURM_JOB_ID
     nodes=127.0.0.1
     if [[ $1 == run && -f $RSI_RUN_ROOT/state.json ]]; then set -- "$@" --resume-if-exists; fi
@@ -81,7 +90,7 @@ else
 fi
 [[ $RSI_GPU_COMPONENT =~ ^[0-9]+$ ]] || { echo 'Invalid GPU component ID' >&2; exit 1; }
 [[ -n $nodes && $nodes != *$'\n'* ]] || { echo 'Expected exactly one GPU node' >&2; exit 1; }
-if [[ ${RSI_WEBSHOP_ARM:-} ]]; then
+if [[ $arm_control ]]; then
     student_port=$(python -c 'import socket
 with socket.socket() as sock:
     sock.bind(("0.0.0.0", 0))
@@ -142,7 +151,7 @@ cleanup() {
     if [[ -n $local_shop ]]; then
         rm -rf -- "$local_shop" || { (( rc != 0 )) || rc=1; }
     fi
-    if [[ -n ${RSI_WEBSHOP_ARM:-} ]]; then rm -rf -- "$arm_tmp"; fi
+    if [[ $arm_control ]]; then rm -rf -- "$arm_tmp"; fi
     exit "$rc"
 }
 trap cleanup EXIT
@@ -159,7 +168,11 @@ if [[ $RSI_RUNNER == webshop && $1 != train && $1 != export-sft && $1 != ablate 
 fi
 if [[ $1 == ablate ]]; then
     shift
-    python -u -m rsiforteaching.workflows.webshop_ablation "$@"
+    if [[ $RSI_RUNNER == appworld ]]; then
+        python -u -m rsiforteaching.workflows.appworld_sampling_pilot "$@"
+    else
+        python -u -m rsiforteaching.workflows.webshop_ablation "$@"
+    fi
 elif [[ $1 == check ]]; then
     while [[ $1 != -- ]]; do shift; done
     shift

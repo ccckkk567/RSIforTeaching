@@ -56,11 +56,25 @@ if [[ -n ${RSI_PREDECESSOR:-} ]]; then
         vars+=,RSI_PREDECESSOR
     fi
 fi
+cpu_component=()
+if [[ ${job[6]} == appworld ]]; then
+    export RSI_APPWORLD_ARM=${RSI_APPWORLD_ARM:-$RSI_GROUP/appworld-arm/worker.tar.gz}
+    export RSI_ARM_CONTROL=${RSI_ARM_CONTROL:-$RSI_GROUP/webshop-arm-base/control}
+    [[ -s $RSI_APPWORLD_ARM && -x $RSI_ARM_CONTROL/bin/python ]] || {
+        echo "Prepare the AppWorld ARM worker and controller first" >&2
+        exit 1
+    }
+    vars+=,RSI_APPWORLD_ARM,RSI_ARM_CONTROL
+    cores=$((cpu_cores + RSI_GPU_CORES))
+else
+    cpu_component=(--partition=plgrid --account=plggdvps01-cpu --qos=normal
+        --nodes=1 --ntasks=1 --cpus-per-task="$cpu_cores" --mem="$cpu_mem" --time="$wall" : "${dependency[@]}")
+    cores=$RSI_GPU_CORES
+fi
 id=$(sbatch "${dependency[@]}" --parsable --export="$vars" --chdir="$PWD" --output="$logs/%j.out" \
-    --job-name=rsi-helios --partition=plgrid --account=plggdvps01-cpu --qos=normal \
-    --nodes=1 --ntasks=1 --cpus-per-task="$cpu_cores" --mem="$cpu_mem" --time="$wall" : \
-    "${dependency[@]}" --partition=plgrid-gpu-gh200 --account=plggdvps01-gpu-gh200 --qos=lip \
-    --nodes=1 --ntasks=1 --cpus-per-task="$RSI_GPU_CORES" --gres="gpu:$RSI_GPU_COUNT" \
+    --job-name="${RSI_JOB_NAME:-rsi-helios}" "${cpu_component[@]}" \
+    --partition=plgrid-gpu-gh200 --account=plggdvps01-gpu-gh200 --qos=lip \
+    --nodes=1 --ntasks=1 --cpus-per-task="$cores" --gres="gpu:$RSI_GPU_COUNT" \
     --mem="$RSI_GPU_MEM" --time="$wall" "$RSI_REPO/scripts/helios/run.sbatch" "$@")
 id=${id%%;*}
 printf 'Job %s\nsqueue -j %s\ntail -f %q\n' "$id" "$id" "$logs/$id.out"
