@@ -1,14 +1,15 @@
 """WebShop V6 pooled Expert ablations, starting at the published R1 student."""
 import argparse
 import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
 from copy import deepcopy
 import json
+import math
 import os
 from pathlib import Path
 import random
 import re
-from statistics import mean
+from statistics import mean, median
 
 from rsiforteaching.attempts import attempt
 from rsiforteaching.config import load_config, run_dir, student_environment
@@ -88,11 +89,15 @@ def trajectory_uniform_select(trajectories, target_samples=1920, seed=42):
     size = len(trajectories)
     quota, remainder = divmod(target_samples, size)
     extra = set(random.Random(seed).sample(range(size), remainder))
+    return sample_steps(sorted(trajectories, key=key), [quota + (i in extra) for i in range(size)], seed)
+
+
+def sample_steps(trajectories, quotas, seed):
     output = []
-    for i, steps in enumerate(sorted(trajectories, key=key)):
+    for i, steps in enumerate(trajectories):
         indices = list(range(len(steps)))
         random.Random(seed+i).shuffle(indices)
-        output.extend(steps[indices[j % len(indices)]] for j in range(quota + (i in extra)))
+        output.extend(steps[indices[j % len(indices)]] for j in range(quotas[i]))
     random.Random(seed).shuffle(output)
     return output
 
@@ -103,17 +108,139 @@ def save_lines(path, items):
             print(json.dumps(item, ensure_ascii=False), file=stream)
 
 
-def export_dataset(root, origin, cfg, trajectories, target_samples):
+NLL_TAU = {"traj_mean_act_nll": .15, "traj_sum_act_nll": 1.0}
+WEIGHTED = ("l_sharp", *NLL_TAU)
+
+
+def trajectory_key(steps):
+    m = steps[0]["metadata"]
+    return m["source_round"], m["task_id"], m["rollout_id"]
+
+
+def trajectory_weighted_select(trajectories, weights, target_samples, seed=42):
+    if target_samples <= 0 or target_samples % 16:
+        raise ValueError("Expected full batches of 16")
+    if not trajectories or len(weights) != len(trajectories) or any(w < 0 or not math.isfinite(w) for w in weights):
+        raise ValueError("Expected one finite nonnegative weight per trajectory")
+    pairs = sorted(zip(trajectories, weights), key=lambda pair: trajectory_key(pair[0]))
+    total = sum(w for _, w in pairs)
+    if not total:
+        raise ValueError("All trajectory weights are zero")
+    exact = [w / total * target_samples for _, w in pairs]
+    quotas = [math.floor(x) for x in exact]
+    order = sorted(range(len(pairs)), key=lambda i: (-(exact[i]-quotas[i]), i))
+    for i in order[:target_samples-sum(quotas)]:
+        quotas[i] += 1
+    return sample_steps([steps for steps, _ in pairs], quotas, seed), quotas
+
+
+def step_id(sample):
+    m = sample["metadata"]
+    return f"{m['rollout_id']}/{m['step_index']}"
+
+
+def original_score(uid, action, thought, score):
+    return dict(id=uid, action=action, orig_text=thought, act_nll=-float(score["act_mean_logp"]),
+                think_tok_nll=float(score["think_nll_sum"])/max(1, int(score["think_tokens"])))
+
+
+async def load_or_score_orig_nll(root, cfg, trajectories, scores_cache):
+    samples = [s for steps in trajectories for s in steps]
+    if not scores_cache.exists():
+        items = [dict(prefix=s["messages"][:-1], action=s["messages"][-1]["content"],
+                      thoughts=[s["messages"][-1]["reasoning_content"]]) for s in samples]
+        dest = await forward_scores(root, cfg, items)
+        scores_cache = root/"pilot_cache/orig_scores.jsonl"
+        save_lines(scores_cache, (original_score(step_id(s), item["action"], item["thoughts"][0], scores[0])
+                                  for s, item, scores in zip(samples, items, rows(dest), strict=True)))
+    by_id = {}
+    for row in rows(scores_cache):
+        if "original" in row:
+            row = original_score(row["id"], row["action"], row["original"]["text"], row["original"])
+        if row["id"] in by_id:
+            raise ValueError(f"Duplicate score for {row['id']}")
+        by_id[row["id"]] = row
+    for sample in samples:
+        uid = step_id(sample)
+        cached = by_id.get(uid)
+        target = sample["messages"][-1]
+        if (not cached or cached["action"] != target["content"]
+                or cached["orig_text"] != target["reasoning_content"]):
+            raise ValueError(f"Missing or mismatched original score for {uid}")
+    return by_id
+
+
+def compute_trajectory_weights(trajectories, mode, nll_by_step=None, tau=None):
+    if mode == "uniform":
+        return [1.] * len(trajectories)
+    if mode == "l_sharp":
+        return [1/len(t) for t in trajectories]
+    if tau is None:
+        tau = NLL_TAU[mode]
+    if not math.isfinite(tau) or tau <= 0:
+        raise ValueError("Expected positive finite NLL temperature")
+    reduce_nll = mean if mode == "traj_mean_act_nll" else sum
+    return [math.exp(-reduce_nll(nll_by_step[step_id(s)]["act_nll"] for s in t)/tau) for t in trajectories]
+
+
+def quota_summary(trajectories, quotas, weights):
+    total = sum(weights)
+    lengths = [len(t) for t in sorted(trajectories, key=trajectory_key)]
+    count = sum(quotas)
+    buckets = {"<=5": 0, "6-8": 0, ">=9": 0}
+    for length, q in zip(lengths, quotas, strict=True):
+        buckets["<=5" if length <= 5 else "6-8" if length <= 8 else ">=9"] += q
+    return dict(target_samples=count, num_trajectories=len(quotas), active_trajectories=sum(q > 0 for q in quotas),
+                ess=1/sum((w/total)**2 for w in weights),
+                quota_stats=dict(min=min(quotas), median=median(quotas), p90=sorted(quotas)[math.ceil(.9*len(quotas))-1],
+                                 max=max(quotas), zero_count=quotas.count(0),
+                                 max_repeat_ratio=max(q/l for q, l in zip(quotas, lengths))),
+                length_bucket_shares={k: v/count for k, v in buckets.items()})
+
+
+def action_type(action):
+    action = action.lower()
+    if action.startswith("search["):
+        return "search"
+    label = action[6:-1]
+    if label == "buy now":
+        return "buy_now"
+    if label in {"description", "features", "reviews", "attributes"}:
+        return "detail"
+    if label in {"back to search", "< prev", "next >"}:
+        return "nav"
+    return "open_item" if re.fullmatch(r"[a-z0-9]{10}", label) and any(c.isdigit() for c in label) else "option"
+
+
+def write_weight_summary(path, trajectories, output, quotas, weights, mode, tau, nll):
+    summary = quota_summary(trajectories, quotas, weights)
+    counts = Counter(action_type(s["messages"][-1]["content"]) for s in output)
+    kinds = ("search", "open_item", "option", "detail", "nav", "buy_now")
+    summary.update(mode=mode, tau=tau, action_type_shares={k: counts[k]/len(output) for k in kinds})
+    if nll:
+        for key in ("act_nll", "think_tok_nll"):
+            summary["expected_mean_"+key] = mean(nll[step_id(s)][key] for s in output)
+    write(path, summary)
+
+
+def export_dataset(root, origin, cfg, trajectories, target_samples, nll=None):
     folder = root/"datasets/round_005"
     folder.mkdir(parents=True, exist_ok=True)
     model = cfg["student"]["model_path"]
-    if cfg["ablation"]["mode"] == "raw":
+    mode = cfg["ablation"]["mode"]
+    if mode == "raw":
         output = [s for steps in trajectories for s in steps]
         plan = b1.select_rows([s["metadata"] for s in output], 5, 0)
         if len(plan["used"]) != target_samples:
             raise ValueError("Raw pool does not match requested training budget")
     else:
-        output = trajectory_uniform_select(trajectories, target_samples, cfg["seed"])
+        if mode in WEIGHTED:
+            tau = cfg["ablation"].get("nll_tau", NLL_TAU.get(mode))
+            weights = compute_trajectory_weights(trajectories, mode, nll, tau)
+            output, quotas = trajectory_weighted_select(trajectories, weights, target_samples, cfg["seed"])
+            write_weight_summary(folder/"weight_summary.json", trajectories, output, quotas, weights, mode, tau, nll)
+        else:
+            output = trajectory_uniform_select(trajectories, target_samples, cfg["seed"])
         plan = dict(round=5, start=0, end=target_samples//16, used=list(range(target_samples)), dropped=[])
     sources = {}
     for sample in output:
@@ -181,13 +308,9 @@ def write_preview_report(path, records):
                         print(f"\n{key} ({r[key]['act_mean_logp']:.4f}) {r[key]['text']}", file=f)
 
 
-async def score_and_rewrite(root, cfg, samples, candidates):
+async def forward_scores(root, cfg, items):
     cache = root/"pilot_cache"
-    items = []
-    for sample, texts in zip(samples, candidates, strict=True):
-        *prefix, target = sample["messages"]
-        thoughts = ["", target["reasoning_content"], *filter(filter_rationalization, texts)]
-        items.append(dict(prefix=prefix, action=target["content"], thoughts=thoughts))
+    cache.mkdir(exist_ok=True)
     source, dest = cache/"inputs.jsonl", cache/"scores.jsonl"
     save_lines(source, items)
     proc = await asyncio.create_subprocess_exec(cfg["inference"]["python"],
@@ -195,6 +318,17 @@ async def score_and_rewrite(root, cfg, samples, candidates):
         cfg["student"]["model_path"], str(source), str(dest), env=student_environment(cfg))
     if await proc.wait():
         raise RuntimeError("HF scoring failed")
+    return dest
+
+
+async def score_and_rewrite(root, cfg, samples, candidates):
+    cache = root/"pilot_cache"
+    items = []
+    for sample, texts in zip(samples, candidates, strict=True):
+        *prefix, target = sample["messages"]
+        thoughts = ["", target["reasoning_content"], *filter(filter_rationalization, texts)]
+        items.append(dict(prefix=prefix, action=target["content"], thoughts=thoughts))
+    dest = await forward_scores(root, cfg, items)
     records = []
     for sample, texts, item, scores in zip(samples, candidates, items, rows(dest), strict=True):
         empty, original, *options = [dict(s, text=t) for t, s in zip(item["thoughts"], scores, strict=True)]
@@ -323,6 +457,16 @@ async def run(args):
     cfg["ablation"] = dict(source_run=str(origin), source_round=1, mode=args.mode, rounds=args.rounds,
                            k=args.k_candidates, target_samples=args.target_samples, reset_optimizer=True)
     root = run_dir(cfg)
+    if args.mode in WEIGHTED:
+        scores = None
+        if args.mode in NLL_TAU:
+            scores = args.scores_cache or run_dir(dict(base, condition="pilot-srat-r2r5"))/"pilot_cache/decisions.jsonl"
+            if not scores.exists():
+                scores = root/"pilot_cache/orig_scores.jsonl"
+            if (args.resume or args.train_only) and not args.scores_cache:
+                scores = Path(workflow_config(root)["ablation"]["scores_cache"])
+        tau = NLL_TAU.get(args.mode) if args.nll_tau is None else args.nll_tau
+        cfg["ablation"].update(nll_tau=tau, scores_cache=str(scores.absolute()) if scores else None)
     if root == origin or args.k_candidates < 1:
         raise ValueError("Use a separate condition and positive candidate count")
     if args.resume or args.train_only:
@@ -356,7 +500,8 @@ async def run(args):
                 finally:
                     await service.stop()
                 await score_and_rewrite(root, cfg, samples, candidates)
-            dataset = export_dataset(root, origin, cfg, trajectories, args.target_samples)
+            nll = await load_or_score_orig_nll(root, cfg, trajectories, scores) if args.mode in NLL_TAU else None
+            dataset = export_dataset(root, origin, cfg, trajectories, args.target_samples, nll)
         update(root, stage="train")
         if args.prepare_only:
             return
@@ -374,7 +519,9 @@ def main():
     p.add_argument("--condition", required=True)
     p.add_argument("--student", choices=["qwen3.5-0.8B"])
     p.add_argument("--method", choices=["expert_sft"])
-    p.add_argument("--mode", required=True, choices=["raw", "uniform", "student_rat", "action_opt_student_rat"])
+    p.add_argument("--mode", required=True, choices=["raw", "uniform", "student_rat", "action_opt_student_rat", *WEIGHTED])
+    p.add_argument("--nll-tau", type=float)
+    p.add_argument("--scores-cache", type=Path)
     p.add_argument("--target-samples", type=int, default=1920)
     p.add_argument("--rounds", type=lambda s: list(map(int, s.split(","))), default="2,3,4,5")
     p.add_argument("--k-candidates", type=int, default=3)

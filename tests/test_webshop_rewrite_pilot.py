@@ -1,5 +1,7 @@
 from collections import Counter
 import asyncio
+import math
+import pytest
 from unittest.mock import AsyncMock
 
 from rsiforteaching.state import write
@@ -53,3 +55,31 @@ def test_replay_fallback():
         worker = AsyncMock(side_effect=[dict(initial_observation="page"), dict(completed=True, observation="end"), outcome])
         cfg = dict(interaction=dict(tool_output_chars=100))
         assert asyncio.run(w.optimize_actions_and_replay(worker, cfg, steps, ["click[buy]"])) is steps
+
+
+def test_weights(tmp_path, monkeypatch):
+    pool = [[w.normalize_sample(sample(i, j)) for j in range(i+1)] for i in range(3)]
+    out, quotas = w.trajectory_weighted_select(pool, [0, 1, 2], 16)
+    assert quotas == [0, 5, 11]
+    assert (out, quotas) == w.trajectory_weighted_select(pool[::-1], [2, 1, 0], 16)
+    _, equal = w.trajectory_weighted_select(pool, [1]*3, 16)
+    assert sorted(equal) == sorted(Counter(s["metadata"]["task_id"] for s in w.trajectory_uniform_select(pool, 16)).values())
+    path = tmp_path/"decisions.jsonl"
+    scores = [dict(id=w.step_id(s), action="click[buy]", original=dict(text="reason", act_mean_logp=-.15,
+              think_nll_sum=6, think_tokens=3)) for t in pool for s in t]
+    w.save_lines(path, scores)
+    nll = asyncio.run(w.load_or_score_orig_nll(tmp_path, {}, pool, path))
+    monkeypatch.setattr(w, "token_length", lambda msgs, *_: len(msgs))
+    write(tmp_path/"datasets/round_005/dataset.json", dict(round=5))
+    for mode, expected in zip(w.WEIGHTED, ([1, .5, 1/3], [math.exp(-1)]*3, [math.exp(-.15*i) for i in (1,2,3)])):
+        assert w.compute_trajectory_weights(pool, mode, nll) == pytest.approx(expected)
+        root = tmp_path/mode
+        cfg = dict(ablation=dict(mode=mode), seed=42, student=dict(model_path="r1"))
+        info = w.export_dataset(root, tmp_path, cfg, pool, 1920, nll)
+        assert w.b1.prepare(root, info, 5, "r1", first_round=5)[0]["end"] == 120
+        assert w.read(root/"datasets/round_005/weight_summary.json")["target_samples"] == 1920
+    for key in ("content", "reasoning_content"):
+        pool[0][0]["messages"][-1][key] += "!"
+        with pytest.raises(ValueError, match="mismatched"):
+            asyncio.run(w.load_or_score_orig_nll(tmp_path, {}, pool, path))
+        pool[0][0]["messages"][-1][key] = pool[0][0]["messages"][-1][key][:-1]
