@@ -14,9 +14,9 @@ def load(root):
         raise ValueError(f"Expected one completed R5 evaluation in {root}, got {len(paths)}")
     metrics = json.loads(paths[0].read_text(encoding="utf8"))
     results = {}
-    for row in metrics["tasks"]:
-        folder = paths[0].parent/"rollouts"/Path(row["result"]).parent.name
-        report = json.loads((folder/"result.json").read_text(encoding="utf8"))
+    for result in paths[0].parent.glob("rollouts/*/result.json"):
+        folder = result.parent
+        report = json.loads(result.read_text(encoding="utf8"))
         agent = report["agent"]
         events = (json.loads(line) for line in (folder/"trajectory.jsonl").read_text(encoding="utf8").splitlines())
         steps = [e["result"] for e in events if e["event"] == "observation"]
