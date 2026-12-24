@@ -108,7 +108,8 @@ def save_lines(path, items):
             print(json.dumps(item, ensure_ascii=False), file=stream)
 
 
-NLL_TAU = {"traj_mean_act_nll": .15, "traj_sum_act_nll": 1.0}
+NLL_TAU = {"traj_mean_act_nll": .15, "traj_sum_act_nll": 1.0,
+           "traj_mean_think_nll": .15, "traj_sum_think_nll": 1.0}
 WEIGHTED = ("l_sharp", *NLL_TAU)
 
 
@@ -179,8 +180,9 @@ def compute_trajectory_weights(trajectories, mode, nll_by_step=None, tau=None):
         tau = NLL_TAU[mode]
     if not math.isfinite(tau) or tau <= 0:
         raise ValueError("Expected positive finite NLL temperature")
-    reduce_nll = mean if mode == "traj_mean_act_nll" else sum
-    return [math.exp(-reduce_nll(nll_by_step[step_id(s)]["act_nll"] for s in t)/tau) for t in trajectories]
+    reduce_nll = mean if mode.startswith("traj_mean_") else sum
+    key = "think_tok_nll" if mode.endswith("_think_nll") else "act_nll"
+    return [math.exp(-reduce_nll(nll_by_step[step_id(s)][key] for s in t)/tau) for t in trajectories]
 
 
 def quota_summary(trajectories, quotas, weights):

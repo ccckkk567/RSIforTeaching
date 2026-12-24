@@ -71,7 +71,15 @@ def test_weights(tmp_path, monkeypatch):
     nll = asyncio.run(w.load_or_score_orig_nll(tmp_path, {}, pool, path))
     monkeypatch.setattr(w, "token_length", lambda msgs, *_: len(msgs))
     write(tmp_path/"datasets/round_005/dataset.json", dict(round=5))
-    for mode, expected in zip(w.WEIGHTED, ([1, .5, 1/3], [math.exp(-1)]*3, [math.exp(-.15*i) for i in (1,2,3)])):
+    expected_weights = {
+        "l_sharp": [1, .5, 1/3],
+        "traj_mean_act_nll": [math.exp(-1)]*3,
+        "traj_sum_act_nll": [math.exp(-.15*i) for i in (1,2,3)],
+        "traj_mean_think_nll": [math.exp(-2/.15)]*3,
+        "traj_sum_think_nll": [math.exp(-2*i) for i in (1,2,3)],
+    }
+    for mode in w.WEIGHTED:
+        expected = expected_weights[mode]
         assert w.compute_trajectory_weights(pool, mode, nll) == pytest.approx(expected)
         root = tmp_path/mode
         cfg = dict(ablation=dict(mode=mode), seed=42, student=dict(model_path="r1"))
