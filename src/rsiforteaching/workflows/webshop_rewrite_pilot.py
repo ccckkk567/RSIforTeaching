@@ -233,13 +233,17 @@ async def optimize_actions_and_replay(worker, cfg, steps, actions):
         start = await worker("start", task_id=meta["task_id"])
         history.append(dict(role="user", content=start["initial_observation"]))
         for i, action in enumerate(actions):
-            answer = Response(content=webshop.action(action))
+            original = steps[i]["messages"]
+            unchanged = (original[-1]["content"] == action and
+                         [m["content"] for m in original[:-1]] == [m["content"] for m in history])
+            answer = Response(content=webshop.action(action),
+                              reasoning=original[-1]["reasoning_content"] if unchanged else "")
             observation = await worker("step", action=answer.content)
             if observation.get("execution_error") or observation["completed"] != (i == len(actions)-1):
                 return steps
             result.append(dict(messages=supervised_messages(history, answer), tools=[],
                                metadata=dict(meta, step_index=i, skeleton_source="pruned_replayed")))
-            append_observation(history, answer, visible_output(observation["observation"],
+            append_observation(history, Response(content=answer.content), visible_output(observation["observation"],
                                cfg["interaction"]["tool_output_chars"]))
         score = await worker("evaluate", independent=True)
         return result if score["reward"] >= 1-1e-9 else steps
@@ -259,7 +263,8 @@ async def optimize_skeletons(root, cfg, trajectories):
         upstream = str(Path(os.environ["WEBSHOP_ROOT"])/"upstream")
         os.environ["PYTHONPATH"] = os.pathsep.join([upstream, os.getenv("PYTHONPATH", "")])
     tasks = [t[0]["metadata"]["task_id"] for t in trajectories]
-    reports = await run_job(root, cfg, "dev", 1, checkpoint=cfg["student"]["model_path"],
+    rollout_cfg = dict(cfg, evaluation=dict(cfg["evaluation"], concurrency=16))
+    reports = await run_job(root, rollout_cfg, "dev", 1, checkpoint=cfg["student"]["model_path"],
                             tasks=tasks, eval_dir=cache/"student")
     save_lines(cache/"student_attempts.jsonl", reports)
     prompt = ("Shorten the supplied successful action sequence by deleting only unnecessary detours "
