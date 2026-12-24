@@ -275,6 +275,10 @@ async def run(args):
 
 
 if __name__ == "__main__":
+    import sys
+    if "--mode" in sys.argv[1:]:
+        from rsiforteaching.workflows.webshop_rewrite_pilot import main
+        raise SystemExit(main())
     p = argparse.ArgumentParser()
     for field in ("config", "local", "condition", "student"):
         p.add_argument("--"+field, required=True)
