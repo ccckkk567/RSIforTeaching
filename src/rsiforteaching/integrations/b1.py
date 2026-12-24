@@ -300,10 +300,11 @@ async def segment(root, cfg, dataset, n, *, replay_source=None):
                   skip_reason=reason, cumulative=cumulative, seconds=sum(times) if None not in times else None, **stats)
     counts = exposure(dataset, plan, directory, detailed=paired_protocol(cfg))
     # Replay rows already populate exposure, including Expert targets from earlier collections.
-    eligible = set() if reset and replay_source else {s["rollout"] for s in dataset["sources"]}
-    source = (replay_source or root) if not dataset.get("expert_root") else Path(dataset["expert_root"]) / f"round_{n:03}"
-    for uid in eligible:
-        task = read(source / "rollouts" / uid / "result.json")["task"]
+    pooled = replay_source and (reset or dataset.get("source_run"))
+    for entry in ([] if pooled else dataset["sources"]):
+        source = (Path(dataset["expert_root"]) / f"round_{entry.get('source_round', n):03}"
+                  if dataset.get("expert_root") else replay_source or root)
+        task = read(source / "rollouts" / entry["rollout"] / "result.json")["task"]
         counts.setdefault(task, empty_exposure(True, paired_protocol(cfg)))
     for task in ordered_tasks(cfg, n):
         counts.setdefault(task, empty_exposure(is_v4(cfg) and cfg["method"] != "expert_sft", paired_protocol(cfg)))
