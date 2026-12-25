@@ -91,9 +91,12 @@ def load_config(path, method=None, local=None, *, student=None, seed=None, condi
                 or config["interaction"]["format_corrections"] != 0):
             raise ValueError("Expected fixed WebShop splits, action budget and automatic caching")
     if round_teaching(config):
+        providers = ("azure_responses", "tinker") if (
+            config["protocol"] == "appworld_v4" and config["method"] == "expert_sft"
+        ) else ("azure_responses",)
         if (config["teacher"]["expert_format"] != "json_schema" or config["teacher"]["task_reasoning"] != "explicit"
-                or config["teacher"]["provider"] != "azure_responses"):
-            raise ValueError("Expected explicit Azure teacher")
+                or config["teacher"]["provider"] not in providers):
+            raise ValueError("Expected an explicit teacher supported by this protocol")
         if (any(config[k]["concurrency"] < 1 for k in ("teaching", "evaluation"))
                 or not student_first(config) and config["learning"]["reflection_concurrency"] < 1):
             raise ValueError("Positive concurrency required")

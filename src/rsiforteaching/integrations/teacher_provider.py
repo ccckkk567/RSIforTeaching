@@ -1,6 +1,7 @@
 """One lazily opened teacher client per workflow, shared by its child tasks."""
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+import json
 
 
 _session = ContextVar("teacher_session", default=None)
@@ -22,7 +23,16 @@ async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=
     provider = config.get("provider", "tinker")
     if provider == "tinker":
         from rsiforteaching.integrations import tinker
-        return await tinker.generate(config, messages, tools, adapt_prompt=adapt_prompt)
+        messages = [{**m, "role": "system"} if m["role"] == "developer" else m for m in messages]
+        if text_format:
+            messages.insert(0, {"role": "system", "content": (
+                "Return only a JSON object matching this schema, without Markdown: "
+                + json.dumps(text_format["schema"])
+            )})
+        reply = await tinker.generate(config, messages, tools, adapt_prompt=adapt_prompt)
+        if text_format and reply.response:
+            reply.response.reasoning = ""
+        return reply
     if provider == "azure_responses":
         from rsiforteaching.integrations import azure_openai
         return await azure_openai.generate(config, messages, tools, adapt_prompt=adapt_prompt,

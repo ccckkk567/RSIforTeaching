@@ -157,9 +157,9 @@ class Teacher:
                                        + "\n<solver_rules>\n" + rules + "\n</solver_rules>")
             return await self.call("expert", messages, text_format=FORMATS["expert_action"])
         if self.config["teacher"].get("expert_format") == "json_schema":
-            if (not self.explicit or self.config["teacher"].get("provider") != "azure_responses"
+            if (not self.explicit or self.config["teacher"].get("provider") not in ("azure_responses", "tinker")
                     or self.runner not in ("alfworld", "appworld") or request.tools):
-                raise ValueError("Structured Expert requires an explicit Azure text-action task")
+                raise ValueError("Structured Expert requires an explicit text-action task")
             parts = [
                 self.reasoning_prompt("expert_json.md").strip(),
                 self.reasoning_prompt("task_reasoning.md").strip(),
