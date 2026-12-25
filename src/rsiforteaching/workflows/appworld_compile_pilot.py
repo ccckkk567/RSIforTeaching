@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
-from rsiforteaching.attempts import attempt
+from rsiforteaching.attempts import attempt, current_attempt
 from rsiforteaching.config import load_config, run_dir
 from rsiforteaching.data.dataset import supervised_messages
 from rsiforteaching.data.manifests import bind_v2_inputs
@@ -23,7 +23,7 @@ from rsiforteaching.integrations.inference import Student
 from rsiforteaching.integrations.service import StudentService
 from rsiforteaching.integrations.teacher_provider import teacher_session
 from rsiforteaching.interaction.appworld_rollout import append_observation, python_action
-from rsiforteaching.state import read, update, write
+from rsiforteaching.state import append, read, update, write
 from rsiforteaching.student.harness import build_request, token_length, visible_output
 from rsiforteaching.teacher.harness import Teacher
 from rsiforteaching.workflows.appworld_sampling_pilot import load_trajectories
@@ -86,22 +86,32 @@ async def probe(cfg, student, task, history, prefix, intent):
         return dict(student_code=code, error=result["observation"])
 
 
+class ProposalFormatError(ValueError):
+    pass
+
+
 async def propose(teacher, messages):
-    last_error = None
+    messages = list(messages)
     for _ in range(2):
-        reply = await teacher.call("compile", messages, text_format=FORMAT)
-        if reply.issue:
-            last_error = reply.issue
-            continue
+        log = {}
         try:
+            reply = await teacher.call("compile", messages, text_format=FORMAT, pending_log=log)
+            if reply.issue or reply.response is None:
+                raise ProposalFormatError(reply.issue or "Missing teacher response")
             data = json.loads(reply.response.content)
-            if isinstance(data, dict) and all(isinstance(data.get(k), str) and data[k].strip()
-                                             for k in ("reasoning", "abstract_intent", "code")):
+            if (isinstance(data, dict) and data.keys() == FORMAT["schema"]["properties"].keys()
+                    and all(isinstance(v, str) and v.strip() for v in data.values())):
                 return data
-            last_error = "Missing required string fields in compile_step JSON"
-        except (ValueError, TypeError) as exc:
-            last_error = f"Invalid JSON from teacher: {exc}"
-    raise RuntimeError(last_error or "Teacher proposal failed")
+            raise ProposalFormatError("Expected exactly reasoning, abstract_intent and code strings")
+        except (json.JSONDecodeError, ProposalFormatError) as exc:
+            last_error = str(exc)
+            log.update(issue=last_error, issue_kind="format")
+            messages.append(dict(role="user", content="Output only the requested JSON object. "
+                                 "Put the Python action inside the code string and escape newlines."))
+        finally:
+            if log:
+                append(current_attempt.get() / "teacher_calls.jsonl", log)
+    raise ProposalFormatError(last_error)
 
 
 async def raw_task(cfg, task, teacher, dest):
@@ -145,7 +155,9 @@ async def compile_task(cfg, task, ref, teacher, student, dest, max_rewrites=2):
     if dest.exists():
         return
     blueprint = [s["messages"][-1] for s in ref]
-    private = dict(role="developer", content=PROMPT + json.dumps(blueprint, ensure_ascii=False))
+    private = dict(role="system", content=PROMPT + json.dumps(blueprint, ensure_ascii=False)
+                   + "\nThe solver's Python-only output rule applies to the code field. "
+                   "Return the full JSON object with reasoning, abstract_intent and code.")
     stats = []
     for trial in range(2):
         prefix, steps = [], []
@@ -154,10 +166,15 @@ async def compile_task(cfg, task, ref, teacher, student, dest, max_rewrites=2):
             history = [dict(role="system", content="\n".join(cfg["v4_inputs"]["solver"])),
                        dict(role="user", content=json.dumps(public, ensure_ascii=False))]
             for i in range(30):
-                messages = [private, *history]
+                messages = [history[0], private, *history[1:]]
                 failures = []
                 for rewrite in range(max_rewrites+1):
-                    proposal = await propose(teacher, messages)
+                    try:
+                        proposal = await propose(teacher, messages)
+                    except ProposalFormatError as exc:
+                        stats.append(dict(trial=trial, step=i, proposal_error=str(exc),
+                                          failures=failures, rewrites=rewrite))
+                        break
                     failed = await probe(cfg, student, task, history, prefix, proposal["abstract_intent"])
                     if not failed:
                         break
@@ -165,16 +182,22 @@ async def compile_task(cfg, task, ref, teacher, student, dest, max_rewrites=2):
                     messages.extend([dict(role="assistant", content=json.dumps(proposal)),
                                      dict(role="user", content="Private student failure. Rewrite or split this step "
                                           "from the unchanged live state:\n" + json.dumps(failed))])
+                if stats and stats[-1].get("proposal_error") and stats[-1]["trial"] == trial:
+                    break
                 stats.append(dict(trial=trial, step=i, failures=failures, rewrites=rewrite))
                 result = await main("step", code=proposal["code"])
                 if result["execution_error"]:
                     stats[-1]["teacher_error"] = result["observation"]
                     await stack.aclose()
                     main, _ = await stack.enter_async_context(sandbox(cfg, task, prefix))
-                    proposal = await propose(teacher, [private, *history,
-                        dict(role="assistant", content=json.dumps(proposal)),
-                        dict(role="user", content="Privately repair this failed step from its original state:\n"
-                             + result["observation"])])
+                    try:
+                        proposal = await propose(teacher, [history[0], private, *history[1:],
+                            dict(role="assistant", content=json.dumps(proposal)),
+                            dict(role="user", content="Privately repair this failed step from its original state:\n"
+                                 + result["observation"])])
+                    except ProposalFormatError as exc:
+                        stats[-1]["proposal_error"] = str(exc)
+                        break
                     result = await main("step", code=proposal["code"])
                     if result["execution_error"]:
                         break
