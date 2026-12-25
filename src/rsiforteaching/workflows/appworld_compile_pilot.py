@@ -11,6 +11,8 @@ import re
 from statistics import mean
 from tempfile import TemporaryDirectory
 
+import yaml
+
 from rsiforteaching.attempts import attempt
 from rsiforteaching.config import load_config, run_dir
 from rsiforteaching.data.dataset import supervised_messages
@@ -201,7 +203,11 @@ def references(root, cfg, source_run):
     path = root/"compile_cache/source_manifest.json"
     if path.exists():
         return read(path)
-    pool = load_trajectories(root, cfg, range(1, 10), source_run)
+    ref_cfg = cfg
+    if not source_run and cfg["training"].get("expert_root"):
+        saved = yaml.safe_load((Path(cfg["training"]["expert_root"])/"round_001/config.yaml").read_text(encoding="utf8"))
+        ref_cfg = {**cfg, "teacher": saved["teacher"]}
+    pool = load_trajectories(root, ref_cfg, range(1, 10), source_run)
     refs = {}
     for steps in sorted(pool, key=lambda t: (len(t), t[0]["metadata"]["source_round"],
                                              t[0]["metadata"]["rollout_id"])):
