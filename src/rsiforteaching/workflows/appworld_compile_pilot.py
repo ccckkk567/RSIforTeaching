@@ -222,10 +222,20 @@ async def compile_task(cfg, task, ref, teacher, student, dest, max_rewrites=2):
     write(dest, dict(status="fallback_raw", steps=[dict(sample=s) for s in ref], probes=stats))
 
 
-def references(root, cfg, source_run):
+def references(root, cfg, source_run, blueprint_run=None):
     path = root/"compile_cache/source_manifest.json"
     if path.exists():
         return read(path)
+    if blueprint_run:
+        refs = {}
+        for task_file in sorted((Path(blueprint_run)/"compile_cache/tasks").glob("*.json")):
+            rec = read(task_file)
+            if rec.get("status") in ("raw_pass", "compiled_pass") and rec.get("steps"):
+                refs[task_file.stem] = [step["sample"] for step in rec["steps"]]
+        if not refs:
+            raise ValueError(f"No passed trajectories in blueprint run: {blueprint_run}")
+        write(path, refs)
+        return refs
     ref_cfg = cfg
     if not source_run and cfg["training"].get("expert_root"):
         saved = yaml.safe_load((Path(cfg["training"]["expert_root"])/"round_001/config.yaml").read_text(encoding="utf8"))
@@ -369,7 +379,7 @@ def export_dataset(root, cfg, records):
 async def run(args):
     cfg = load_config(args.config, args.method, args.local, student=args.student, condition=args.condition)
     root = run_dir(cfg)
-    source = (args.source_run or args.expert_root).resolve()
+    source = (args.source_run or args.expert_root or args.blueprint_run).resolve()
     if args.expert_root:
         cfg["training"]["expert_root"] = str(source)
     bind_v2_inputs(cfg)
@@ -389,7 +399,7 @@ async def run(args):
     with attempt(root, cfg) as log:
         path = root/"datasets/round_009/dataset.json"
         if args.stage != "train" and not path.exists():
-            refs = references(root, cfg, args.source_run)
+            refs = references(root, cfg, args.source_run, args.blueprint_run)
             if args.stage in ("all", "compile"):
                 if args.mode == "raw":
                     await raw_pool(root, cfg, refs, args.concurrency)
@@ -422,6 +432,7 @@ if __name__ == "__main__":
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--expert-root", type=Path)
     source.add_argument("--source-run", type=Path)
+    source.add_argument("--blueprint-run", type=Path)
     p.add_argument("--mode", choices=["compile", "raw"], default="compile")
     p.add_argument("--stage", choices=["compile", "export", "train", "all"], default="all")
     p.add_argument("--concurrency", type=int, default=6)

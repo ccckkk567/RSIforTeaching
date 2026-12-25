@@ -108,3 +108,16 @@ def test_raw_export(tmp_path, monkeypatch):
     assert rec["status"] == "raw_pass" and len(rec["steps"]) == 2
     info = pilot.export_dataset(tmp_path, cfg, [rec, dict(status="raw_fail", steps=[], probes=[])])
     assert info["samples"] == 1536
+
+
+def test_blueprint_run_references(tmp_path):
+    bp = tmp_path/"raw_run"
+    (bp/"compile_cache/tasks").mkdir(parents=True)
+    pilot.write(bp/"compile_cache/tasks/t2.json", dict(status="raw_pass", steps=[dict(sample=dict(id="s2"))]))
+    pilot.write(bp/"compile_cache/tasks/t1.json", dict(status="raw_fail", steps=[]))
+    pilot.write(bp/"compile_cache/tasks/t0.json", dict(status="raw_pass", steps=[dict(sample=dict(id="s0"))]))
+    dest = tmp_path/"compile_run"
+    refs = pilot.references(dest, {}, None, blueprint_run=bp)
+    assert list(refs.keys()) == ["t0", "t2"]
+    assert refs["t0"] == [dict(id="s0")]
+    assert read(dest/"compile_cache/source_manifest.json") == refs
