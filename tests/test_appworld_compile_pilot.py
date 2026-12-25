@@ -73,3 +73,38 @@ def test_compile_export(tmp_path, monkeypatch, failures):
     assert summary["max_repeat"] == 768
     assert {"compiled_pass", "fallback_count", "avg_rewrites", "avg_code_lines", "long_pct",
             "batch_doc_pct", "def_pct", "think_ch", "ess"} <= summary.keys()
+
+
+def test_raw_export(tmp_path, monkeypatch):
+    cfg = dict(v4_inputs=dict(solver=["system"]), teaching=dict(command_timeout_sec=10),
+               interaction=dict(tool_output_chars=6000), training=dict(sequence_length=100),
+               student=dict(model_path="/base", served_name="base", generation={}, preserve_history_cot=True),
+               seed=42, ablation=dict(source_run="/expert"))
+
+    @asynccontextmanager
+    async def session(cfg, directory):
+        step = 0
+
+        async def worker(op, **kw):
+            nonlocal step
+            if op == "start":
+                return dict(scenario_id="a", instruction="task")
+            if op == "evaluate":
+                return dict(success=True)
+            step += 1
+            return dict(completed=step == 2, observation="ok", execution_error=False)
+        yield worker
+
+    monkeypatch.setattr(pilot.appworld, "session", session)
+    monkeypatch.setattr(pilot, "token_length", lambda messages, *args: len(messages))
+    teacher = AsyncMock()
+    teacher.expert.side_effect = [
+        Reply(response=Response(content="x = 1", reasoning="step 1")),
+        Reply(response=Response(content="apis.supervisor.complete_task()", reasoning="step 2")),
+    ]
+    dest = tmp_path/"raw_task.json"
+    asyncio.run(pilot.raw_task(cfg, "a_1", teacher, dest))
+    rec = read(dest)
+    assert rec["status"] == "raw_pass" and len(rec["steps"]) == 2
+    info = pilot.export_dataset(tmp_path, cfg, [rec, dict(status="raw_fail", steps=[], probes=[])])
+    assert info["samples"] == 1536

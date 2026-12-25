@@ -32,6 +32,11 @@ async def generate(config, messages, tools=(), *, adapt_prompt=None, cache_cuts=
         reply = await tinker.generate(config, messages, tools, adapt_prompt=adapt_prompt)
         if text_format and reply.response:
             reply.response.reasoning = ""
+            text = reply.response.content.strip()
+            if text.startswith("```") and text.endswith("```"):
+                lines = text.splitlines()
+                if len(lines) >= 3:
+                    reply.response.content = "\n".join(lines[1:-1]).strip()
         return reply
     if provider == "azure_responses":
         from rsiforteaching.integrations import azure_openai

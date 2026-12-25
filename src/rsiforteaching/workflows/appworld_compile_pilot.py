@@ -85,10 +85,58 @@ async def probe(cfg, student, task, history, prefix, intent):
 
 
 async def propose(teacher, messages):
-    reply = await teacher.call("compile", messages, text_format=FORMAT)
-    if reply.issue:
-        raise RuntimeError(reply.issue)
-    return json.loads(reply.response.content)
+    last_error = None
+    for _ in range(2):
+        reply = await teacher.call("compile", messages, text_format=FORMAT)
+        if reply.issue:
+            last_error = reply.issue
+            continue
+        try:
+            data = json.loads(reply.response.content)
+            if isinstance(data, dict) and all(isinstance(data.get(k), str) and data[k].strip()
+                                             for k in ("reasoning", "abstract_intent", "code")):
+                return data
+            last_error = "Missing required string fields in compile_step JSON"
+        except (ValueError, TypeError) as exc:
+            last_error = f"Invalid JSON from teacher: {exc}"
+    raise RuntimeError(last_error or "Teacher proposal failed")
+
+
+async def raw_task(cfg, task, teacher, dest):
+    if dest.exists():
+        return
+    for trial in range(2):
+        steps = []
+        async with sandbox(cfg, task, []) as (main, public):
+            history = [dict(role="system", content="\n".join(cfg["v4_inputs"]["solver"])),
+                       dict(role="user", content=json.dumps(public, ensure_ascii=False))]
+            for i in range(30):
+                request = build_request(history, cfg["student"], tools=[])
+                reply = await teacher.expert(request)
+                if reply.issue or reply.response is None:
+                    break
+                try:
+                    code = python_action(reply.response)
+                except ValueError:
+                    break
+                result = await main("step", code=code)
+                answer = Response(content=code, reasoning=reply.response.reasoning)
+                obs = visible_output(result["observation"], cfg["interaction"]["tool_output_chars"],
+                                     original_chars=result.get("original_chars"))
+                sample = dict(messages=supervised_messages(request.messages, answer), tools=[],
+                              metadata=dict(task_id=task, rollout_id=f"raw-{task}", step_index=i,
+                                            source_round=9, response_source="teacher", teacher_version=None,
+                                            student_checkpoint=cfg["student"]["model_path"]))
+                if token_length(sample["messages"], [], cfg["student"]["model_path"], False) > cfg["training"]["sequence_length"]:
+                    break
+                steps.append(dict(sample=sample, observation=obs))
+                append_observation(history, answer, obs)
+                if result["completed"]:
+                    if (await main("evaluate"))["success"]:
+                        write(dest, dict(status="raw_pass", steps=steps, probes=[]))
+                        return
+                    break
+    write(dest, dict(status="raw_fail", steps=[], probes=[]))
 
 
 async def compile_task(cfg, task, ref, teacher, student, dest, max_rewrites=2):
@@ -192,6 +240,26 @@ async def compile_pool(root, cfg, refs, concurrency, max_rewrites):
         await service.stop()
 
 
+async def raw_pool(root, cfg, refs, concurrency):
+    folder = root/"compile_cache/tasks"
+    pending = [t for t in refs if not (folder/f"{t}.json").exists()]
+    print(f"Collect raw {len(pending)} remaining tasks of {len(refs)}", flush=True)
+    if not pending:
+        return
+    slots = asyncio.Semaphore(concurrency)
+
+    async def one(task):
+        async with slots:
+            teacher = Teacher(root, cfg, dict(version=None), 9, task)
+            dest = folder/f"{task}.json"
+            await raw_task(cfg, task, teacher, dest)
+            print(task, read(dest)["status"], flush=True)
+
+    async with teacher_session(), asyncio.TaskGroup() as group:
+        for task in pending:
+            group.create_task(one(task))
+
+
 def select(pool, seed):
     # Give equal extra slots to trajectories until each hits its per-step cap.
     total = sum(map(len, pool))
@@ -227,6 +295,8 @@ def export_dataset(root, cfg, records):
     limit = cfg["training"]["sequence_length"]
     pool = []
     for record in records:
+        if not record["steps"]:
+            continue
         steps = []
         for step in record["steps"]:
             s = step["sample"]
@@ -238,13 +308,15 @@ def export_dataset(root, cfg, records):
             s["metadata"]["target_tokens"] = size-prefix
             steps.append(s)
         pool.append(steps)
+    if not pool:
+        raise ValueError("No successful trajectories available for export")
     output = select(pool, cfg["seed"])
     probes = [p for r in records for p in r["probes"]]
-    passed = sum(r["status"] == "compiled_pass" for r in records)
+    passed = sum(r["status"] in ("compiled_pass", "raw_pass") for r in records)
     summary = dict(tasks=len(records), compiled_pass=passed, compiled_pass_rate=passed/len(records),
                    fallback_count=len(records)-passed, n_clean=sum(map(len, pool)),
-                   first_probe_error_rate=mean(bool(p["failures"]) for p in probes),
-                   avg_rewrites=mean(p["rewrites"] for p in probes), **structure(output))
+                   first_probe_error_rate=mean(bool(p["failures"]) for p in probes) if probes else 0.0,
+                   avg_rewrites=mean(p["rewrites"] for p in probes) if probes else 0.0, **structure(output))
     sources = {}
     for sample in output:
         m = sample["metadata"]
@@ -272,8 +344,9 @@ async def run(args):
     if args.expert_root:
         cfg["training"]["expert_root"] = str(source)
     bind_v2_inputs(cfg)
-    cfg["ablation"] = dict(mode="compile", source_run=str(source), source_round=0,
-                           rounds=list(range(1, 10)), target_samples=BUDGET, max_rewrites=args.max_rewrites)
+    cfg["ablation"] = dict(mode=args.mode, source_run=str(source), source_round=0,
+                           rounds=list(range(1, 10)), target_samples=BUDGET,
+                           max_rewrites=0 if args.mode == "raw" else args.max_rewrites)
     if args.resume:
         if workflow_config(root) != cfg:
             raise ValueError("Changed compilation configuration")
@@ -289,7 +362,10 @@ async def run(args):
         if args.stage != "train" and not path.exists():
             refs = references(root, cfg, args.source_run)
             if args.stage in ("all", "compile"):
-                await compile_pool(root, cfg, refs, args.concurrency, args.max_rewrites)
+                if args.mode == "raw":
+                    await raw_pool(root, cfg, refs, args.concurrency)
+                else:
+                    await compile_pool(root, cfg, refs, args.concurrency, args.max_rewrites)
                 update(root, stage="export")
             if args.stage == "compile":
                 return
@@ -317,6 +393,7 @@ if __name__ == "__main__":
     source = p.add_mutually_exclusive_group(required=True)
     source.add_argument("--expert-root", type=Path)
     source.add_argument("--source-run", type=Path)
+    p.add_argument("--mode", choices=["compile", "raw"], default="compile")
     p.add_argument("--stage", choices=["compile", "export", "train", "all"], default="all")
     p.add_argument("--concurrency", type=int, default=6)
     p.add_argument("--max-rewrites", type=int, default=2)
