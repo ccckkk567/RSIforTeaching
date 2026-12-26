@@ -51,12 +51,43 @@ class Student:
         self.context_length = config.get("context_length")
         url, key = student_connection(config)
         self.url = url + "/chat/completions"
+        self.prefix_url = url.removesuffix("/v1") + "/generate"
         self.headers = {"Authorization": f"Bearer {key}"} if key else {}
         self.trust_env = "api_url_env" not in config and key is None
         self.timeout = config["request_timeout"]
 
     async def generate(self, request):
         return await self._complete(request.wire())
+
+    async def generate_from_prefix(self, input_ids: list[int], generation: dict) -> Reply:
+        """Continue token IDs directly, without rendering another chat message."""
+        params = {"max_new_tokens": generation["max_tokens"]}
+        for key in ("temperature", "top_p", "top_k", "presence_penalty"):
+            if key in generation:
+                params[key] = generation[key]
+        payload = {"input_ids": input_ids, "sampling_params": params, "stream": False}
+        async with httpx.AsyncClient(timeout=self.timeout, headers=self.headers, trust_env=self.trust_env) as http:
+            reply = await http.post(self.prefix_url, json=payload)
+            reply.raise_for_status()
+        try:
+            raw = reply.json()
+            text = raw["text"]
+            finish = raw["meta_info"]["finish_reason"]
+            if isinstance(finish, dict):
+                finish = finish["type"]
+            if not isinstance(text, str) or not isinstance(finish, str):
+                raise ValueError
+        except (ValueError, TypeError, KeyError):
+            raise RuntimeError("Expected SGLang /generate text and meta_info.finish_reason") from None
+        if finish == "abort":
+            raise RuntimeError("SGLang /generate aborted the request")
+        if finish != "stop":
+            return Reply(raw=raw, finish_reason=finish, issue=f"Incomplete generation: {finish}",
+                         issue_kind="generation_limit" if finish == "length" else "format")
+        if (not text.strip() or text.lstrip().startswith(("<think>", "</think>"))
+                or raw.get("reasoning_content") or raw.get("reasoning") or raw.get("tool_calls")):
+            return Reply(raw=raw, finish_reason=finish, issue="Expected action-only continuation", issue_kind="format")
+        return Reply(raw=raw, finish_reason=finish, response=Response(content=text))
 
     async def _complete(self, payload):
         start = time.monotonic()
