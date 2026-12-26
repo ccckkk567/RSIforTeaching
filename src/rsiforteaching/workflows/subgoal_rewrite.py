@@ -1,7 +1,8 @@
 """Rewrite independent segments from an extracted Student Replay export.
 
-Use --interactive-editor for V10. Without it, the V09 Editor/Solver workflow
-is used. See docs/interactive-editor.md for both V10 commands and resume rules.
+Use --interactive-editor for the current interactive protocol. Without it,
+the V09 Editor/Solver workflow is used. See docs/interactive-editor.md for
+commands and resume rules.
 Use --stem NAME --segment-id 2 to select one independent case.
 """
 
@@ -36,6 +37,9 @@ from rsiforteaching.teacher.subgoal_rewrite import (
     Edit, editor, interactive_context, interactive_decision, predictions, solver,
 )
 from rsiforteaching.workflows.student_replay import segment_ranges
+
+
+INTERACTIVE_PROTOCOL_VERSION = "11"
 
 
 def cases_for_file(root, path, benchmark):
@@ -419,7 +423,7 @@ async def rewrite_case(case, cfg, games, *, interactive=False):
                                           provider=cfg["teacher"].get("provider", "tinker"), calls=[]))
     if interactive:
         output["private"] = {"history": []}
-        output["run"].update(protocol_version="10", format_retry=False)
+        output["run"].update(protocol_version=INTERACTIVE_PROTOCOL_VERSION, format_retry=False)
     else:
         output["run"].update(protocol_version="09", editor_reused=False, citation_valid=None, format_retry=False,
                              original_stop_reason=case.get("baseline", {}).get("result", {}).get("stop_reason"))
@@ -497,9 +501,9 @@ def configure(args, cfg=None):
 
 
 def completed_interactive(record, source):
-    """Only complete, matching V10 attempts suppress a new run."""
+    """Only matching completed attempts from the current interactive protocol count."""
     prior, result = record["source"], record["result"]
-    if record["run"]["protocol_version"] != "10":
+    if record["run"]["protocol_version"] != INTERACTIVE_PROTOCOL_VERSION:
         return False
     if any(prior[k] != source[k] for k in ("start_turn", "end_turn", "is_last")):
         return False
@@ -625,7 +629,7 @@ async def run(args):
         finals.update(evaluated=evaluated,
                       success_rate=finals["success"] / evaluated if evaluated else "N/A")
         summary.update(
-            protocol_version="10", planned_segments=planned, pending_segments=len(cases),
+            protocol_version=INTERACTIVE_PROTOCOL_VERSION, planned_segments=planned, pending_segments=len(cases),
             skipped_segments=planned - len(cases), produced_segments=sum(stops.values()),
             early_terminal=early, prefix_steps=totals["prefix_steps"],
             new_actions=totals["new_actions"], environment_steps=totals["prefix_steps"] + totals["new_actions"],
@@ -648,10 +652,10 @@ def main():
     mode.add_argument("--baseline", type=Path)
     mode.add_argument("--plan-cache", type=Path)
     mode.add_argument("--interactive-editor", action="store_true",
-                      help="Run V10 directly from references and Replay, without cached plans or a Solver")
+                      help="Run the interactive editor from references and Replay, without cached plans or a Solver")
     parser.add_argument("--completed", action="append", default=[], type=Path,
                         help="Prior result root for this benchmark (repeatable, use a new output directory)")
-    parser.add_argument("--expected", type=int, help="Expected segment count (before resume in V10)")
+    parser.add_argument("--expected", type=int, help="Expected segment count (before resume with --interactive-editor)")
     parser.add_argument("--stem")
     parser.add_argument("--segment-id", type=int)
     args = parser.parse_args()
