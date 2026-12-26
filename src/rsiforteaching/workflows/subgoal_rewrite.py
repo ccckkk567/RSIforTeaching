@@ -364,8 +364,6 @@ async def interactive_segment(case, cfg, history, step, evaluate, remaining, out
         decision = reply.decision
         private["history"].append(dict(decision_index=index, kind=decision.kind,
                                        private_analysis=reply.private_analysis))
-        if decision.kind == "keep_original":
-            return "keep_original"
         if decision.kind == "finish":
             result["finish_evidence"] = decision.reasoning
             return "segment_finished"
@@ -522,8 +520,6 @@ def completed_interactive(record, source):
                 and source["is_last"] == (stop == "task_terminal"))
     if score is not None:
         return False
-    if stop == "keep_original":
-        return not turns
     if stop == "segment_finished":
         return bool(turns) and not source["is_last"] and bool(result["finish_evidence"].strip())
     return stop in ("step_limit", "prefix_ended")
@@ -589,7 +585,6 @@ async def run(args):
     stops = Counter()
     finals = dict(success=0, failure=0, unavailable=0)
     lengths = dict(longer=0, same=0, shorter=0)
-    kept = dict(intermediate=0, final=0)
     early = dict(success=0, failure=0)
     totals, usage = Counter(), Counter()
 
@@ -610,11 +605,9 @@ async def run(args):
                     totals["corrections"] += int(call["format_retry"])
                     totals["elapsed_seconds"] += call["elapsed_seconds"]
                     usage.update(call.get("usage", {}))
-                if stop == "keep_original":
-                    kept["final" if source["is_last"] else "intermediate"] += 1
-                elif stop == "early_terminal":
+                if stop == "early_terminal":
                     early["success" if result["task_success"] else "failure"] += 1
-            if source["is_last"] and stop != "keep_original":
+            if source["is_last"]:
                 finals[{True: "success", False: "failure", None: "unavailable"}[result["task_success"]]] += 1
             if stop in ("segment_finished", "task_terminal"):
                 delta = result["new_length"] - result["original_length"]
@@ -634,7 +627,7 @@ async def run(args):
         summary.update(
             protocol_version="10", planned_segments=planned, pending_segments=len(cases),
             skipped_segments=planned - len(cases), produced_segments=sum(stops.values()),
-            keep_original=kept, early_terminal=early, prefix_steps=totals["prefix_steps"],
+            early_terminal=early, prefix_steps=totals["prefix_steps"],
             new_actions=totals["new_actions"], environment_steps=totals["prefix_steps"] + totals["new_actions"],
             teacher_calls=totals["teacher_calls"], correction_calls=totals["corrections"],
             call_seconds=totals["elapsed_seconds"], usage=dict(usage),

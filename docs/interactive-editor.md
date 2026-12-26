@@ -32,10 +32,10 @@ python -m rsiforteaching.workflows.subgoal_rewrite \
 
 每段结束后写入 `<out-dir>/<stem>/segment_NNN.json`。单段选择可用 `--stem NAME --segment-id 2 --expected 1`。段号和原 Turn 均从 1 起，边界含两端。
 
-续跑时保留原配置、输入和筛选条件。把 `--out-dir` 换成新目录，追加 `--completed "$PREVIOUS_OUT/appworld"` 或对应的 ALFWorld 目录。可重复指定多个同版目录。`--expected` 始终核对筛选后、扣除前的清单。按环境、任务、rollout、段号及原边界核对。已保留、已报告局部完成、已评测终局（含失败）、步数耗尽或前缀已终止的记录均跳过。缺件、损坏、`error` 和 `prefix_error` 只在显式续跑时补做。无待跑项时不打开教师会话。
+续跑时保留原配置、输入和筛选条件。把 `--out-dir` 换成新目录，追加 `--completed "$PREVIOUS_OUT/appworld"` 或对应的 ALFWorld 目录。可重复指定多个同版目录。`--expected` 始终核对筛选后、扣除前的清单。按环境、任务、rollout、段号及原边界核对。已报告局部完成、已评测终局（含失败）、步数耗尽或前缀已终止的记录均跳过。缺件、损坏、`error` 和 `prefix_error` 只在显式续跑时补做。无待跑项时不打开教师会话。
 
 - `source` 给出身份、闭区间、目标和原 outcome。`live_prefix` 保存重置与原动作的本次返回。`rewritten.turns` 只计真实返回的新动作，含执行错误。前缀消耗步数预算。
 - `private.history` 仅保存已接纳决策的编辑说明和种类。待执行提案、规范化前的动作和 `run.calls` 中的失败正文均为私有材料，不应进入公开示范。每个逻辑决策最多一次执行前纠正。按 `decision_index` 和 `format_retry` 关联两次请求。
-- `keep_original` 时新动作数为零，正式结果为空。请从 `source.files.trajectories` 指向的原轨迹按原区间读取示范，并配套原历史。该状态不计入长度变化、重跑末段成功率或无结果数。
+- 每段首步和末段全程只允许 `act`。非末段在本段至少执行一个动作后才可用 `finish`，并须给出完成依据、留空动作。即使无需修改，也要逐步输出完整的原理由和动作，等待环境真实返回后再决策。旧版直接保留原段的零步记录会在显式 `--completed` 续跑时补做。
 - `summary.json` 按环境记录筛选总数、待跑数、跳过数和本次新增数。状态、步数、调用、纠正和已有用量只统计本次新增记录。调用时间按请求累加，并发时可能重叠。长度变化只比较 `segment_finished` 和 `task_terminal`，末段成功率只以有布尔评测的末段为分母。
 - `segment_finished` 是 Editor 自报局部完成，不能排除执行动作时已越界。`early_terminal` 单列非末段触发的全局终止，不计入正式末段。完整参考和 outcome 可能泄露未来信息，需按本次实际观察人工复核。独立段结果不能证明串联成功或训练后学习收益。

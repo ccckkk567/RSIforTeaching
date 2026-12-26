@@ -96,8 +96,8 @@ management in task-facing output. Return the full reasoning and action,
 including when preserving them. Do not generate an observation.
 
 decision has three string fields: kind, reasoning, action.
-- keep_original: only before the first new action, when the entire original
-  subgoal should be kept. Set reasoning and action to empty strings.
+Start with act. If no revision is needed, reproduce the original steps
+one at a time, waiting for the actual observation after each action.
 - act: provide a nonempty task-facing rationale and one complete native
   action in the corresponding fields. Follow the environment's action
   syntax inside decision.action. Use JSON escapes for line breaks.
@@ -108,7 +108,7 @@ decision has three string fields: kind, reasoning, action.
 Preserve the subgoal's functional objective and scope. If is_last is false,
 stop with finish as soon as the live evidence establishes the objective.
 Do not perform subsequent objectives, even within the same action.
-Do not submit the overall task. If is_last is true and you are revising,
+Do not submit the overall task. If is_last is true,
 complete the task through the environment's native mechanism, never finish."""
 
 ENVIRONMENT_REPLACEMENTS = {
@@ -160,7 +160,7 @@ class Decision(Record):
 
 
 class InteractiveDecision(Record):
-    kind: Literal["act", "finish", "keep_original"]
+    kind: Literal["act", "finish"]
     reasoning: str
     action: str
 
@@ -247,9 +247,7 @@ async def interactive_decision(teacher, context, turns, private_history, run, *,
     messages = [dict(role="developer", content=developer),
                 dict(role="user", content=json.dumps(payload, ensure_ascii=False))]
     allowed = ["act"]
-    if not turns:
-        allowed.append("keep_original")
-    elif not static["subgoal"]["is_last"]:
+    if turns and not static["subgoal"]["is_last"]:
         allowed.append("finish")
     return await structured(teacher, messages, InteractiveReply, run, local_turn=len(turns) + 1,
                             allowed=allowed, validate_action=validate_action)
@@ -258,10 +256,7 @@ async def interactive_decision(teacher, context, turns, private_history, run, *,
 def check_interactive(decision, allowed, validate_action):
     if decision.kind not in allowed:
         raise ValueError(f"{decision.kind} is not allowed in the current state")
-    if decision.kind == "keep_original":
-        if decision.reasoning != "" or decision.action != "":
-            raise ValueError("keep_original requires empty reasoning and action")
-    elif decision.kind == "finish":
+    if decision.kind == "finish":
         if not decision.reasoning.strip() or decision.action != "":
             raise ValueError("finish requires evidence and an empty action")
     else:
