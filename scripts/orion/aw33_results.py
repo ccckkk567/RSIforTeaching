@@ -37,6 +37,12 @@ def traces(point, d):
             steps[i].update(executed_action=result["action"], observation=result["observation"],
                             execution_error=result.get("execution_error"), completed=result["completed"])
     turns = list(steps.values())
+    accepted = [t for t in turns if t["accepted"]]
+    d.setdefault("steps", len(turns))
+    d.setdefault("observations", sum(t["observation"] is not None for t in turns))
+    d.setdefault("errors", sum(t["execution_error"] is True for t in turns))
+    d.setdefault("generation_limit", any(t["issue_kind"] == "generation_limit" for t in turns))
+    d.setdefault("reasoning_chars", sum(len(t["reasoning"] or "") for t in accepted))
     assert len(turns) == d["steps"] and sum(t["observation"] is not None for t in turns) == d["observations"]
     path = f"eval/{point}/trajectories/{d['task_id']}.json"
     d.update(point=point, trajectory=path, action_chars=sum(len(t["action"] or "") for t in turns),
@@ -183,6 +189,22 @@ def collect(study, cfg, tasks):
 
     for point, (model, budget) in models.items():
         root = study/"eval"/point
+        if not metrics(root).exists() and point.endswith("_E1"):
+            records = []
+            for file in sorted(metrics(root).parent.glob("rollouts/*/result.json")):
+                r = read(file)
+                if r["student"] != model or r["task"] not in tasks or r["status"] not in ("passed", "failed"):
+                    raise ValueError(file)
+                records.append(dict(task_id=r["task"], scenario=r["scenario_id"], passed=r["task_success"],
+                                    stop=r["agent"]["stop"], submitted=r["agent"]["completed"], result=str(file)))
+            done = {r["task_id"] for r in records}
+            assert len(done) == len(records)
+            docs[f"eval/{point}/partial.json"] = dict(complete=False, missing=sorted(set(tasks)-done), tasks=records)
+            for item in records:
+                trace = traces(point, item)
+                docs[item["trajectory"]] = trace
+            details.extend(records)
+            continue
         score, records = verified(metrics(root), 0, str(Path(model).resolve()), tasks)
         seconds = read(root/"timing.json")["seconds"]
         config["timings"][point] = seconds
@@ -191,7 +213,10 @@ def collect(study, cfg, tasks):
             docs[item["trajectory"]] = trace
         points[point] = {d["task_id"]: d["passed"] for d in records}
         details.extend(records)
-        docs[f"eval/{point}/metrics.json"] = dict(score, tasks=records)
+        original = read(metrics(root))
+        for t in original["tasks"]:
+            t["result"] = f"eval/{point}/trajectories/{t['task']}.json"
+        docs[f"eval/{point}/metrics.json"] = dict(original, **score)
         summary.append(dict(point=point, group=point.split("_")[0], epoch=point.split("_")[-1] if "_" in point else 0,
                             **score, **budget, **behavior(records), eval_seconds=seconds, hf_path=model))
     matched, pairs = compare(points, tasks)
@@ -199,7 +224,15 @@ def collect(study, cfg, tasks):
         path = out/"results"/(name+".csv")
         table(path, data)
         static["results/"+path.name] = path.read_bytes()
-    static["results/report.md"] = report(summary, pairs, docs).encode()
+    partial = len(points) != len(models)
+    coverage = {p: sum(d["point"] == p for d in details) for p in models}
+    config.update(partial=partial, coverage=coverage)
+    if partial:
+        static["results/report.md"] = ("# Official Dev 阶段结果\n\n已评题数 " + str(coverage) +
+            "\n\n正式成绩见 summary.csv，仅统计完整评测点。三组 E2 逐题比较见 paired_tasks.csv 和 pair_summary.csv。"
+            "未完成点的缺题见 partial.json。\n").encode()
+    else:
+        static["results/report.md"] = report(summary, pairs, docs).encode()
     docs["run_config.json"] = config
     for p in ("scripts/orion/appworld_rewrite_sft.py", "scripts/orion/aw33_results.py",
               "scripts/helios/run.sbatch", "scripts/helios/job-config.py", "scripts/helios/submit.sh",
@@ -215,7 +248,9 @@ def collect(study, cfg, tasks):
 
 运行入口为 scripts/orion/appworld_rewrite_sft.py，参数 prepare --raw RAW --v10 V10 --v11 V11、run --group GROUP（base、raw、v11、v10 分别执行）、collect，均传 --local configs/local/appworld.yaml --study STUDY。Helios 使用 scripts/helios/submit.sh rewrite-sft --config configs/experiments/appworld-formal.yaml --local configs/local/appworld.yaml --student qwen3.5-4B --method expert_sft --name aw33-rewrite-sft --condition GROUP -- 后接驱动参数。路径和作业记录见 run_config.json。训练文件、权重及原始结果留在集群。
 """.encode()
-    archive = study/(NAME+".zip")
+    if partial:
+        static["README.md"] = ("**阶段快照，E1 尚未全部完成。** 已评题数 " + str(coverage) + "\n\n").encode() + static["README.md"]
+    archive = study/(NAME+("_Dev_partial" if partial else "")+".zip")
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         for k, value in redact(docs).items():
             z.writestr(NAME+"/"+k, json.dumps(value, ensure_ascii=False, indent=2))
