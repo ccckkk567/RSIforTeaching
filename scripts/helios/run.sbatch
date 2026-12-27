@@ -166,7 +166,12 @@ if [[ $RSI_RUNNER == webshop && $1 != train && $1 != export-sft && $1 != ablate 
     cp -r "$upstream/search_engine/indexes" "$local_shop/search_engine/"
     export PYTHONPATH="$local_shop:$PYTHONPATH"
 fi
-if [[ $1 == ablate ]]; then
+if [[ $1 == rewrite-sft ]]; then
+    [[ $RSI_RUNNER == appworld && -n $arm_control ]]
+    while [[ $1 != -- ]]; do shift; done
+    shift
+    python -u "$RSI_REPO/scripts/orion/appworld_rewrite_sft.py" "$@"
+elif [[ $1 == ablate ]]; then
     shift
     if [[ $RSI_RUNNER == appworld ]]; then
         python -u -m rsiforteaching.workflows.appworld_sampling_pilot "$@"
