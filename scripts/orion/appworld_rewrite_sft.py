@@ -270,6 +270,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=["prepare", "run", "collect", "test"])
     parser.add_argument("--four", action="store_true", help="Separate four-epoch run or E3/E4 Dev + Test-N")
+    parser.add_argument("--collect-test", action="store_true", help="Collect Test-N instead of Dev")
     parser.add_argument("--point", choices=["base", *(g+"_"+e for g in GROUPS for e in ("E1", "E2", "E3", "E4"))])
     parser.add_argument("--local", type=Path, required=True)
     parser.add_argument("--study", type=Path)
@@ -280,7 +281,7 @@ def main():
     cfg = configuration(args.local)
     cfg["name"] = "aw33-rewrite-sft"
     if args.four:
-        if not ((args.stage == "run" and args.group in GROUPS) or
+        if not (args.stage == "collect" or (args.stage == "run" and args.group in GROUPS) or
                 (args.stage == "test" and args.point and args.point.endswith(("_E3", "_E4")))):
             parser.error("--four requires a training group or an E3/E4 test point")
         cfg["name"] = "aw33-rewrite-four"
@@ -310,7 +311,9 @@ def main():
         asyncio.run(run(args, cfg, tasks))
     else:
         from aw33_results import collect
-        collect(args.study, cfg, tasks)
+        if args.collect_test:
+            tasks = manifest(cfg, args.study, "test", [])
+        collect(args.study, cfg, tasks, four=args.four, test=args.collect_test)
 
 
 if __name__ == "__main__":

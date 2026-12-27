@@ -1,4 +1,5 @@
-"""Verify seven independent points, report paired outcomes and export public traces."""
+"""Verify independent points, report paired outcomes and export public traces."""
+from collections import Counter
 import json
 import re
 import subprocess
@@ -8,6 +9,7 @@ from pathlib import Path
 from statistics import mean
 
 from appworld_rewrite_sft import GROUPS, table
+from rsiforteaching.evaluation.metrics import appworld_scores, saved_score, require_valid_report
 from rsiforteaching.integrations.slime import consumption
 from rsiforteaching.state import read, rows
 from sft_results import verified, metrics
@@ -63,10 +65,10 @@ def behavior(details):
                 mean_action_chars=sum(d["action_chars"] for d in details)/accepted if accepted else None)
 
 
-def compare(points, tasks):
+def compare(points, tasks, comparisons=PAIRS):
     matched = [dict(task_id=t, scenario=t.split("_")[0], **{k: v[t] for k, v in points.items()}) for t in tasks]
     pairs = []
-    for left, right in PAIRS:
+    for left, right in comparisons:
         key = left+"_vs_"+right
         for row in matched:
             row[key] = LABELS[2*int(row[left])+int(row[right])]
@@ -153,8 +155,31 @@ def redact(docs):
     return clean(docs)
 
 
-def collect(study, cfg, tasks):
-    out = study/NAME
+def test_records(path, hf, tasks):
+    original = saved_score(path, "test", 0, hf)
+    reports, records = [], []
+    for file in sorted(path.parent.glob("rollouts/*/result.json")):
+        r = read(file)
+        require_valid_report(r)
+        if (r["phase"], r["student"], r["round"], r["id"]) != ("test", hf, 0, file.parent.name):
+            raise ValueError(file)
+        reports.append(r)
+        records.append(dict(task_id=r["task"], scenario=r["scenario_id"], passed=r["task_success"],
+                            stop=r["agent"]["stop"], submitted=r["agent"]["completed"], result=str(file)))
+    official = appworld_scores(reports, tasks)
+    wins = [r for r in records if r["passed"]]
+    if (len(tasks) != 168 or original["data_source"] != "test_normal"
+            or any(original[k] != v for k, v in official.items())
+            or original["success_rate"] != len(wins)/168):
+        raise ValueError(path)
+    return dict(**official, total=168, tgc=len(wins),
+                sgc=sum(n == 3 for n in Counter(r["scenario"] for r in wins).values())), records
+
+
+def collect(study, cfg, tasks, *, four=False, test=False):
+    label = "Test-N" if test else "Official Dev"
+    name = NAME + ("_E3_E4" if four else "") + ("_TestN" if test else "")
+    out = study/name
     docs, static, summary, details, points = {}, {}, [], [], {}
     config = dict(study=str(study), sources=read(study/"data/sources.json"), seed=42,
                   generation_seed=None, student={k: cfg["student"][k] for k in
@@ -166,9 +191,10 @@ def collect(study, cfg, tasks):
         record = read(path)
         config["attempts"].append(dict(root=str(path.relative_to(study)), **{k: record.get(k) for k in
               ("job_id", "started_at", "ended_at", "code_revision", "status", "slurm_log")}))
-    for name in ("samples.csv", "segments.csv", "train_tasks.csv", "official_dev.txt"):
-        static["data/"+name] = (study/"data"/name).read_bytes()
-    models = {"base": (cfg["student"]["model_path"], {})}
+    config.update(split=label, epochs=4 if four else 2)
+    for filename in ("samples.csv", "segments.csv", "train_tasks.csv", "test.txt" if test else "official_dev.txt"):
+        static["data/"+filename] = (study/"data"/filename).read_bytes()
+    models = {} if four else {"base": (cfg["student"]["model_path"], {})}
     for group in GROUPS:
         root = study/group/"train"
         dest = "training/"+group+"/"
@@ -180,16 +206,20 @@ def collect(study, cfg, tasks):
         static[dest+"consumption.jsonl"] = (ck/"consumption.jsonl").read_bytes()
         result.pop("command", None)
         config["timings"][group] = result["seconds"]
-        for e in ("E1", "E2"):
+        if result["configured_epochs"] != config["epochs"]:
+            raise ValueError("Wrong training schedule")
+        for e in result["epochs"]:
             epoch = result["epochs"][e]
             stats = consumption(ck, 0, epoch["rollout_id"]+1, 8)
             epoch.update(stats)
-            models[group+"_"+e] = (epoch["hf_path"], dict(training_rows=dataset["samples"], **stats))
+            if not four or e in ("E3", "E4"):
+                models[group+"_"+e] = (epoch["hf_path"], dict(training_rows=dataset["samples"], **stats))
         docs[dest+"checkpoint_summary.json"] = result
 
     for point, (model, budget) in models.items():
-        root = study/"eval"/point
-        if not metrics(root).exists() and point.endswith("_E1"):
+        root = study/("test_normal" if test else "eval")/point
+        path = root/"evaluations/test/test-round-000/metrics.json" if test else metrics(root)
+        if not test and not path.exists() and point.endswith("_E1"):
             records = []
             for file in sorted(metrics(root).parent.glob("rollouts/*/result.json")):
                 r = read(file)
@@ -205,7 +235,8 @@ def collect(study, cfg, tasks):
                 docs[item["trajectory"]] = trace
             details.extend(records)
             continue
-        score, records = verified(metrics(root), 0, str(Path(model).resolve()), tasks)
+        hf = str(Path(model).resolve())
+        score, records = test_records(path, hf, tasks) if test else verified(path, 0, hf, tasks)
         seconds = read(root/"timing.json")["seconds"]
         config["timings"][point] = seconds
         for item in records:
@@ -213,13 +244,21 @@ def collect(study, cfg, tasks):
             docs[item["trajectory"]] = trace
         points[point] = {d["task_id"]: d["passed"] for d in records}
         details.extend(records)
-        original = read(metrics(root))
-        for t in original["tasks"]:
+        if test:
+            score.update(step_limit_pct=100*sum(d["stop"] == "step_limit" for d in records)/len(tasks),
+                         truncated_pct=100*sum(d["generation_limit"] for d in records)/len(tasks),
+                         error_pct=100*sum(d["errors"] for d in records)/max(1, sum(d["observations"] for d in records)))
+        original = read(path)
+        for t in original.get("tasks", []):
             t["result"] = f"eval/{point}/trajectories/{t['task']}.json"
         docs[f"eval/{point}/metrics.json"] = dict(original, **score)
         summary.append(dict(point=point, group=point.split("_")[0], epoch=point.split("_")[-1] if "_" in point else 0,
                             **score, **budget, **behavior(records), eval_seconds=seconds, hf_path=model))
-    matched, pairs = compare(points, tasks)
+    comparisons = PAIRS
+    if four:
+        comparisons = [(a.replace("E2", e), b.replace("E2", e)) for e in ("E3", "E4") for a,b in PAIRS]
+        comparisons += [(g+"_E4", g+"_E3") for g in GROUPS]
+    matched, pairs = compare(points, tasks, comparisons)
     for name, data in (("summary", summary), ("eval_tasks", details), ("paired_tasks", matched), ("pair_summary", pairs)):
         path = out/"results"/(name+".csv")
         table(path, data)
@@ -227,7 +266,19 @@ def collect(study, cfg, tasks):
     partial = len(points) != len(models)
     coverage = {p: sum(d["point"] == p for d in details) for p in models}
     config.update(partial=partial, coverage=coverage)
-    if partial:
+    if four or test:
+        lines = [f"# {label} · {config['epochs']} 轮训练", "",
+                 "|模型|通过题数|场景全过|平均执行步数|", "|---|---:|---:|---:|"]
+        for r in summary:
+            lines.append("|{point}|{tgc}/{total} ({tgc_percent}%)|{sgc}/{scenarios} ({sgc_percent}%)|"
+                         "{mean_executions:.2f}|".format(**r))
+        lines += ["", "## 逐题比较", ""]
+        for p in pairs:
+            lines.append("- {left} 相比 {right} 新增通过 {left_only} 题，退步 {right_only} 题，"
+                         "净变化 {net:+d} 题（{delta_pp:+.2f} 个百分点）。".format(**p))
+        lines += ["", "每题独立采样一次。各组实际更新和监督量不同，两轮与四轮的学习率调度也不同。"]
+        static["results/report.md"] = ("\n".join(lines)+"\n").encode()
+    elif partial:
         static["results/report.md"] = ("# Official Dev 阶段结果\n\n已评题数 " + str(coverage) +
             "\n\n正式成绩见 summary.csv，仅统计完整评测点。三组 E2 逐题比较见 paired_tasks.csv 和 pair_summary.csv。"
             "未完成点的缺题见 partial.json。\n").encode()
@@ -238,7 +289,8 @@ def collect(study, cfg, tasks):
               "scripts/helios/run.sbatch", "scripts/helios/job-config.py", "scripts/helios/submit.sh",
               "scripts/orion/sft_study.py", "scripts/orion/sft_results.py", "scripts/orion/sft_inputs.py",
               "configs/experiments/appworld-formal.yaml", "configs/training/full-sft.yaml",
-              "scripts/training/full-sft.sh", "src/rsiforteaching/training/masked_sft.py"):
+              "scripts/training/full-sft.sh", "src/rsiforteaching/training/masked_sft.py",
+              "src/rsiforteaching/integrations/slime.py"):
         static["method/"+p] = Path(p).read_bytes()
     static["README.md"] = """# AppWorld 33 · 学生全参数训练
 
@@ -250,10 +302,21 @@ def collect(study, cfg, tasks):
 """.encode()
     if partial:
         static["README.md"] = ("**阶段快照，E1 尚未全部完成。** 已评题数 " + str(coverage) + "\n\n").encode() + static["README.md"]
-    archive = study/(NAME+("_Dev_partial" if partial else "")+".zip")
+    if four:
+        static["README.md"] = static["README.md"].decode().split("运行入口为")[0].replace(
+            "Base 本轮独立执行。", "本批从 R0 独立训练四轮，未重复评测 Base。").encode() + (
+            "四轮批次使用两轮批次的同版训练行和清单。运行 scripts/orion/appworld_rewrite_sft.py，"
+            "训练 run --four --group GROUP，评测 test --four --point GROUP_EPOCH，仅 E3 和 E4。"
+            "汇总 collect --four，Test-N 汇总另加 --collect-test。各阶段传入 --local 和 --study。").encode()
+    else:
+        static["README.md"] += ("\n旧 Megatron 训练状态已清理，HF 权重仍保留。").encode()
+        if test:
+            static["README.md"] += ("\nTest-N 使用 test --point POINT 独立评测，collect --collect-test 汇总。").encode()
+    static["README.md"] += ("\neval_seconds 记录最终一次评测进程耗时，中断前耗时另见作业记录。").encode()
+    archive = study/(name+("_Dev_partial" if partial else "")+".zip")
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
         for k, value in redact(docs).items():
-            z.writestr(NAME+"/"+k, json.dumps(value, ensure_ascii=False, indent=2))
+            z.writestr(name+"/"+k, json.dumps(value, ensure_ascii=False, indent=2))
         for k, value in static.items():
-            z.writestr(NAME+"/"+k, value)
+            z.writestr(name+"/"+k, value)
     print(archive, [(r["point"], r["tgc"], r["sgc"]) for r in summary])
