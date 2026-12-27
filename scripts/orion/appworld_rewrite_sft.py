@@ -216,9 +216,56 @@ async def run(args, cfg, tasks):
         print(point, verified(metrics(root), 0, model, tasks)[0])
 
 
+async def test_normal(args, cfg):
+    from time import monotonic
+    from rsiforteaching.integrations.service import StudentService
+    from rsiforteaching.workflows.experiment import evaluate_student
+    from rsiforteaching.evaluation.metrics import saved_score, appworld_scores, require_valid_report
+
+    study, point = args.study, args.point
+    hf = cfg["student"]["model_path"]
+    if point != "base":
+        group, epoch = point.split("_")
+        ck = read(study/group/"train/checkpoints/round_001/checkpoint.json")
+        if ck["source_student_checkpoint"] != str(Path(hf).resolve()):
+            raise ValueError("R0 mismatch")
+        hf = ck["epochs"][epoch]["hf_path"]
+    hf = str(Path(hf).resolve(strict=True))
+    cfg = configuration(args.local, "base", hf)
+    cfg["standalone"] = {"split": "test"}
+    root = study/"test_normal"/point
+    tasks = manifest(cfg, study, "test", [])
+    if len(tasks) != 168:
+        raise ValueError("Expected Test-N")
+    bind(root, cfg)
+    directory = root/"evaluations/test/test-round-000"
+    path = directory/"metrics.json"
+    if not path.exists():
+        with attempt(root, cfg, "test_normal"):
+            service = StudentService(root, cfg)
+            start = monotonic()
+            try:
+                await service.activate(hf)
+                await evaluate_student(root, cfg, "test", 0, service.active)
+            finally:
+                await service.stop()
+            write(root/"timing.json", dict(seconds=monotonic()-start))
+    score = saved_score(path, "test", 0, hf)
+    reports = [read(p) for p in directory.glob("rollouts/*/result.json")]
+    for r in reports:
+        require_valid_report(r)
+        if (r["phase"], r["round"], r["student"]) != ("test", 0, hf):
+            raise ValueError("Wrong evaluation identity")
+    official = appworld_scores(reports, tasks)
+    if any(score[k] != v for k, v in official.items()) or score["data_source"] != "test_normal":
+        raise ValueError("Test-N score mismatch")
+    print(point, official)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("stage", choices=["prepare", "run", "collect"])
+    parser.add_argument("stage", choices=["prepare", "run", "collect", "test"])
+    parser.add_argument("--point", choices=["base", *(g+"_"+e for g in GROUPS for e in ("E1", "E2"))])
     parser.add_argument("--local", type=Path, required=True)
     parser.add_argument("--study", type=Path)
     parser.add_argument("--group", choices=["base", *GROUPS])
@@ -233,7 +280,9 @@ def main():
     if args.stage != "prepare" and not (args.study/"data/official_dev.txt").exists():
         raise FileNotFoundError("Missing manifest")
     tasks = manifest(cfg, args.study, SPLIT, [])
-    if args.stage == "prepare":
+    if args.stage == "test":
+        asyncio.run(test_normal(args, cfg))
+    elif args.stage == "prepare":
         prepare(args, cfg, tasks)
     elif args.stage == "run":
         asyncio.run(run(args, cfg, tasks))
