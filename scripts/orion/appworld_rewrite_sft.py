@@ -208,6 +208,10 @@ async def run(args, cfg, tasks):
         with attempt(root, cfg, "rewrite_sft"):
             result = await train_student(root, cfg, dataset, 1,
                                          resume=(ck/"megatron/latest_checkpointed_iteration.txt").is_file())
+        if args.four:
+            if result["configured_epochs"] != 4 or result["source_student_checkpoint"] != str(Path(hf).resolve()):
+                raise ValueError("Unexpected four-epoch checkpoint")
+            return
         points = {g+"_"+e: result["epochs"][e]["hf_path"] for e in ("E2", "E1")}
     for point, model in points.items():
         root = study/"eval"/point
@@ -265,7 +269,8 @@ async def test_normal(args, cfg):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", choices=["prepare", "run", "collect", "test"])
-    parser.add_argument("--point", choices=["base", *(g+"_"+e for g in GROUPS for e in ("E1", "E2"))])
+    parser.add_argument("--four", action="store_true", help="Separate four-epoch run or E3/E4 Dev + Test-N")
+    parser.add_argument("--point", choices=["base", *(g+"_"+e for g in GROUPS for e in ("E1", "E2", "E3", "E4"))])
     parser.add_argument("--local", type=Path, required=True)
     parser.add_argument("--study", type=Path)
     parser.add_argument("--group", choices=["base", *GROUPS])
@@ -274,6 +279,16 @@ def main():
     args = parser.parse_args()
     cfg = configuration(args.local)
     cfg["name"] = "aw33-rewrite-sft"
+    if args.four:
+        if not ((args.stage == "run" and args.group in GROUPS) or
+                (args.stage == "test" and args.point and args.point.endswith(("_E3", "_E4")))):
+            parser.error("--four requires a training group or an E3/E4 test point")
+        cfg["name"] = "aw33-rewrite-four"
+        cfg["training"]["epochs"] = 4
+        if args.study and args.study.resolve() != run_dir(cfg).resolve():
+            parser.error("Four-epoch experiments require their own study directory")
+    elif args.point and args.point.endswith(("_E3", "_E4")):
+        parser.error("E3/E4 require --four")
     args.study = (args.study or run_dir(cfg)).resolve()
     if not args.study.is_relative_to(Path(cfg["output_root"]).resolve()):
         raise ValueError("Outside output root")
@@ -281,6 +296,13 @@ def main():
         raise FileNotFoundError("Missing manifest")
     tasks = manifest(cfg, args.study, SPLIT, [])
     if args.stage == "test":
+        if args.four:
+            group, epoch = args.point.split("_")
+            ck = read(args.study/group/"train/checkpoints/round_001/checkpoint.json")
+            if ck["configured_epochs"] != 4:
+                raise ValueError("Expected a four-epoch run")
+            hf = str(Path(ck["epochs"][epoch]["hf_path"]).resolve(strict=True))
+            asyncio.run(evaluate(args.study/"eval"/args.point, args.local, hf, tasks, cfg["benchmark"]["splits"][SPLIT]))
         asyncio.run(test_normal(args, cfg))
     elif args.stage == "prepare":
         prepare(args, cfg, tasks)

@@ -150,8 +150,8 @@ async def train_student(root, config, dataset, n, resume=False):
     interval = train["save_interval"]
     epochs = train["epochs"]
     if epoch_save:
-        if epochs not in (1, 2):
-            raise ValueError("Epoch export supports one or two epochs")
+        if type(epochs) is not int or epochs < 1:
+            raise ValueError("Epoch export requires a positive number of epochs")
         interval = dataset["samples"] // batch
         plan = dict(interval=interval, samples=dataset["samples"], batch=batch, source=str(source))
         path = directory / "epoch_plan.json"
@@ -172,9 +172,11 @@ async def train_student(root, config, dataset, n, resume=False):
                 model = directory / f"hf_{end}"
                 if not (model / "config.json").is_file() or not any(model.glob("*.safetensors")):
                     raise FileNotFoundError(f"Incomplete HF export at {model}")
-            if epochs == 2 and step == interval - 1 and ((directory / f"hf_{2 * interval - 1}").exists()
-                                         or (save / f"iter_{2 * interval - 1:07d}").exists()):
-                raise ValueError(f"Found partial E2 files after the E1 checkpoint in {directory}; inspect before resuming")
+            for e in range(start // interval + 1, epochs + 1):
+                end = e * interval - 1
+                if (directory / f"hf_{end}").exists() or (save / f"iter_{end:07d}").exists():
+                    raise ValueError(f"Found partial E{e} files after the E{start // interval} checkpoint in "
+                                     f"{directory}; inspect before resuming")
     started = time.monotonic()
     cmd = training_command(config, dataset, directory, interval, start)
     if not epoch_save or start < epochs * interval:
