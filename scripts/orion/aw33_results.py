@@ -259,8 +259,8 @@ def collect(study, cfg, tasks, *, four=False, test=False):
         comparisons = [(a.replace("E2", e), b.replace("E2", e)) for e in ("E3", "E4") for a,b in PAIRS]
         comparisons += [(g+"_E4", g+"_E3") for g in GROUPS]
     matched, pairs = compare(points, tasks, comparisons)
-    for name, data in (("summary", summary), ("eval_tasks", details), ("paired_tasks", matched), ("pair_summary", pairs)):
-        path = out/"results"/(name+".csv")
+    for stem, data in (("summary", summary), ("eval_tasks", details), ("paired_tasks", matched), ("pair_summary", pairs)):
+        path = out/"results"/(stem+".csv")
         table(path, data)
         static["results/"+path.name] = path.read_bytes()
     partial = len(points) != len(models)
